@@ -1,13 +1,10 @@
-import type { Item, MovementReason, StockMovement } from '@stocksync/shared';
+import { stockStatus, type Item, type MovementReason, type StockStatus } from '@stocksync/shared';
 import type { Tone } from '@/theme/tokens';
 
-export type StockStatus = 'healthy' | 'low' | 'out';
-
-export function stockStatus(item: Pick<Item, 'current_stock' | 'min_stock_threshold'>): StockStatus {
-  if (item.current_stock <= 0) return 'out';
-  if (item.current_stock <= item.min_stock_threshold) return 'low';
-  return 'healthy';
-}
+// The status rule and 7-day velocity live in @stocksync/shared so the app, the server
+// low-stock report and the push alerts can never disagree on what "low" means.
+export { compareRestockPriority, outflowVelocity, stockStatus, VELOCITY_WINDOW_DAYS } from '@stocksync/shared';
+export type { StockStatus, Velocity } from '@stocksync/shared';
 
 export const STOCK_STATUS_TONE: Record<StockStatus, Tone> = {
   healthy: 'synced',
@@ -69,39 +66,5 @@ export function previewAdjustment(
     nextStatus: stockStatus({ current_stock: next, min_stock_threshold: item.min_stock_threshold }),
     goesNegative: next < 0,
     reasonConflict: reason === 'DAMAGE' && delta > 0,
-  };
-}
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export interface Velocity {
-  /** Units removed per day, averaged over the window. */
-  perDay: number;
-  /** Units removed per day, oldest → newest. */
-  daily: number[];
-  /** Days until stock runs out at the current rate; null when nothing is moving. */
-  daysOfCover: number | null;
-}
-
-/** Outflow velocity over the last `days` days, from the movement ledger. */
-export function outflowVelocity(
-  item: Pick<Item, 'id' | 'current_stock'>,
-  movements: readonly StockMovement[],
-  now: number,
-  days = 7,
-): Velocity {
-  const start = now - days * DAY_MS;
-  const daily = Array.from({ length: days }, () => 0);
-  for (const movement of movements) {
-    if (movement.item_id !== item.id || movement.delta >= 0 || movement.created_at < start) continue;
-    const bucket = Math.min(Math.floor((movement.created_at - start) / DAY_MS), days - 1);
-    daily[bucket] = (daily[bucket] ?? 0) - movement.delta;
-  }
-  const total = daily.reduce((sum, units) => sum + units, 0);
-  const perDay = total / days;
-  return {
-    perDay,
-    daily,
-    daysOfCover: perDay > 0 ? Math.max(item.current_stock, 0) / perDay : null,
   };
 }

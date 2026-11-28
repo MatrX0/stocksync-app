@@ -161,4 +161,25 @@ export class FirestoreSyncStore implements SyncStore {
       .get();
     return snap.docs.map((doc) => docToMovement(doc.id, doc.data()));
   }
+
+  async getItems(ids: readonly string[]): Promise<ServerItem[]> {
+    if (ids.length === 0) return [];
+    const snaps = await this.db.getAll(...ids.map((id) => this.items().doc(id)));
+    return snaps.filter((snap) => snap.exists).map((snap) => docToItem(snap.id, snap.data() ?? {}));
+  }
+
+  async activeItems(): Promise<ServerItem[]> {
+    const snap = await this.items().where('deleted_at', '==', null).get();
+    return snap.docs.map((doc) => docToItem(doc.id, doc.data()));
+  }
+
+  /** Served by the same composite index (item_id ASC, client_created_at DESC). */
+  async movementsForItemSince(itemId: string, since: number): Promise<StockMovement[]> {
+    const snap = await this.movements()
+      .where('item_id', '==', itemId)
+      .where('client_created_at', '>=', toTs(since))
+      .orderBy('client_created_at', 'desc')
+      .get();
+    return snap.docs.map((doc) => docToMovement(doc.id, doc.data()));
+  }
 }

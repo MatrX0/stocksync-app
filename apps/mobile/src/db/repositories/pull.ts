@@ -2,6 +2,7 @@ import type { Item, StockMovement, SyncPullResponse } from '@stocksync/shared';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { items, stockMovements, syncState } from '../schema';
 import type { SyncDatabase } from '../types';
+import { outboxReferences, removeReconcileIds } from './reconcile-state';
 import { SYNC_STATE_KEYS } from './sync-outbox';
 
 export interface PullApplyReport {
@@ -93,6 +94,83 @@ export function applyPullPage(db: SyncDatabase, page: SyncPullResponse): PullApp
       .values({ key: SYNC_STATE_KEYS.lastSyncedAt, value: String(page.server_time) })
       .onConflictDoUpdate({ target: syncState.key, set: { value: String(page.server_time) } })
       .run();
+    return report;
+  });
+}
+
+export interface ReconcileReport {
+  /** Items re-synced from the server copy. */
+  refreshed: number;
+  /** Local-only items (unknown to the server, nothing left queued) soft-deleted on this device. */
+  removedLocalOnly: string[];
+  /** Server items that could not be stored locally (e.g. SKU clash). */
+  conflicts: string[];
+}
+
+/**
+ * Applies a targeted reconcile pull (`item_ids`) after outbox entries were discarded.
+ * One transaction; the pull cursor is NOT touched (this page says nothing about other items).
+ *
+ * For each requested item:
+ * - server has it → server metadata replaces the local copy, unless another ITEM change for
+ *   it is still queued (then normal LWW, so that newer edit is not lost); stock is
+ *   reconciled as usual: server stock + this device's own unacknowledged deltas.
+ * - server does not have it and nothing for it is queued any more → it only ever existed
+ *   on this device (its CREATE was discarded): soft-deleted locally, with no outbox entry.
+ * - server does not have it but work is still queued → left alone (a later discard re-queues it).
+ * Every requested id leaves the reconcile set in the same transaction.
+ */
+export function applyReconcilePage(
+  db: SyncDatabase,
+  requestedIds: readonly string[],
+  page: SyncPullResponse,
+  now: number,
+): ReconcileReport {
+  return db.transaction((tx) => {
+    const report: ReconcileReport = { refreshed: 0, removedLocalOnly: [], conflicts: [] };
+    const requested = new Set(requestedIds);
+    const refs = outboxReferences(tx, requestedIds);
+    const returned = new Set<string>();
+
+    for (const server of page.items) {
+      if (!requested.has(server.id)) continue;
+      returned.add(server.id);
+      try {
+        tx.transaction((sp) => {
+          const local = sp.select().from(items).where(eq(items.id, server.id)).get();
+          const stock = server.current_stock + pendingDelta(sp, server.id);
+          const queuedEdit = (refs.get(server.id)?.items ?? 0) > 0;
+          if (!local) {
+            sp.insert(items).values({ ...server, current_stock: stock }).run();
+          } else if (!queuedEdit || serverMetadataWins(local, server)) {
+            sp.update(items).set({ ...server, current_stock: stock }).where(eq(items.id, server.id)).run();
+          } else {
+            sp.update(items).set({ current_stock: stock }).where(eq(items.id, server.id)).run();
+          }
+        });
+        report.refreshed += 1;
+      } catch {
+        report.conflicts.push(server.id);
+      }
+    }
+
+    for (const id of requestedIds) {
+      if (returned.has(id) || refs.has(id)) continue;
+      const local = tx
+        .select()
+        .from(items)
+        .where(and(eq(items.id, id), isNull(items.deleted_at)))
+        .get();
+      if (!local) continue;
+      const timestamp = Math.max(now, local.updated_at + 1);
+      tx.update(items)
+        .set({ deleted_at: timestamp, updated_at: timestamp, version: local.version + 1 })
+        .where(eq(items.id, id))
+        .run();
+      report.removedLocalOnly.push(id);
+    }
+
+    removeReconcileIds(tx, requestedIds);
     return report;
   });
 }

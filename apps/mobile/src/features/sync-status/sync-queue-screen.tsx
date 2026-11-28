@@ -1,8 +1,18 @@
 import type { SyncStatus } from '@stocksync/shared';
 import { FlashList, type ListRenderItem } from '@shopify/flash-list';
 import { useMemo } from 'react';
-import { View } from 'react-native';
-import { Badge, Button, EmptyState, Icon, ScreenHeader, SkeletonList, Text, type IconName } from '@/components/ui';
+import { Alert, View } from 'react-native';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Icon,
+  ScreenHeader,
+  showToast,
+  SkeletonList,
+  Text,
+  type IconName,
+} from '@/components/ui';
 import type { SyncEngineStatus } from '@/sync';
 import { formatRelative, plural } from '@/domain/format';
 import { syncActions, useNetworkStatus, useSyncQueue, type SyncQueueRow } from '@/hooks';
@@ -73,7 +83,8 @@ const getItemType = (row: ListRow) => row.type;
 export function SyncQueueScreen() {
   const styles = useStyles();
   const { isOnline } = useNetworkStatus();
-  const { isLoading, groups, counts, isSyncing, lastSyncedAt, engineStatus, lastError, nextRetryAt } = useSyncQueue();
+  const { isLoading, groups, counts, isSyncing, lastSyncedAt, engineStatus, lastError, nextRetryAt, reconcilePending } =
+    useSyncQueue();
   // Tick every second only while a retry countdown is on screen.
   const now = useNow(engineStatus === 'waiting-retry' ? 1_000 : 30_000);
 
@@ -123,16 +134,42 @@ export function SyncQueueScreen() {
 
       {/* The tab bar below already handles the bottom safe area. */}
       <View style={styles.footer}>
-        {counts.failed > 0 && engineStatus !== 'disabled' ? (
-          <Button
-            title={`Retry ${plural(counts.failed, 'failed change')}`}
-            variant="secondary"
-            icon="rotate-ccw"
-            onPress={() => {
-              syncActions.retryAllFailed();
-              haptics.success();
-            }}
-          />
+        {counts.failed > 0 ? (
+          <View style={styles.failedActions}>
+            {engineStatus !== 'disabled' ? (
+              <View style={styles.flex}>
+                <Button
+                  title={`Retry ${counts.failed}`}
+                  accessibilityLabel={`Retry ${plural(counts.failed, 'failed change')}`}
+                  variant="secondary"
+                  icon="rotate-ccw"
+                  onPress={() => {
+                    syncActions.retryAllFailed();
+                    haptics.success();
+                  }}
+                />
+              </View>
+            ) : null}
+            <View style={styles.flex}>
+              <Button
+                title="Discard all"
+                accessibilityLabel={`Discard ${plural(counts.failed, 'failed change')}`}
+                variant="ghost"
+                icon="trash-2"
+                onPress={() => confirmDiscardAll(counts.failed)}
+              />
+            </View>
+          </View>
+        ) : null}
+        {reconcilePending > 0 && engineStatus !== 'disabled' ? (
+          <View style={styles.note} accessibilityLiveRegion="polite">
+            <Icon name="git-merge" size={16} color="info" />
+            <Text variant="caption" tone="info" style={styles.noteText}>
+              {isOnline
+                ? `Re-syncing ${plural(reconcilePending, 'item')} from the server after a discard.`
+                : `${plural(reconcilePending, 'item')} will be re-synced from the server when you reconnect.`}
+            </Text>
+          </View>
         ) : null}
         {engineStatus === 'disabled' ? null : (
           <Button
@@ -160,6 +197,31 @@ export function SyncQueueScreen() {
   );
 }
 
+function confirmDiscardAll(failed: number) {
+  const reconciles = syncActions.discardReconciles();
+  Alert.alert(
+    `Discard ${plural(failed, 'failed change')}?`,
+    `They will never reach the server. Unsynced stock changes are reversed on this device.${
+      reconciles ? ' The affected items are then re-synced from the server.' : ''
+    }`,
+    [
+      { text: 'Keep', style: 'cancel' },
+      {
+        text: 'Discard all',
+        style: 'destructive',
+        onPress: () => {
+          const count = syncActions.discardAllFailed();
+          haptics.warning();
+          showToast(`${plural(count, 'change')} discarded${reconciles ? '. Re-syncing from the server.' : ''}`, {
+            tone: 'neutral',
+            icon: 'trash-2',
+          });
+        },
+      },
+    ],
+  );
+}
+
 function Separator() {
   const styles = useStyles();
   return <View style={styles.separator} />;
@@ -180,5 +242,7 @@ const useStyles = createStyles((t) => ({
     backgroundColor: t.colors.surface,
   },
   note: { flexDirection: 'row', alignItems: 'center', gap: t.spacing.sm, minHeight: 36 },
+  failedActions: { flexDirection: 'row', gap: t.spacing.sm },
+  flex: { flex: 1 },
   noteText: { flex: 1 },
 }));

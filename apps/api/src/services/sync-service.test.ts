@@ -1,8 +1,14 @@
-import { SyncPullResponseSchema, SyncPushResponseSchema, type SyncOperation } from '@stocksync/shared';
+import {
+  LowStockReportResponseSchema,
+  SyncPullResponseSchema,
+  SyncPushResponseSchema,
+  type SyncOperation,
+} from '@stocksync/shared';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { fakeClock, itemOp, itemPayload, movementOp, uuid } from '../test/fixtures';
 import { storeHarnesses } from '../test/stores';
 import { MemorySyncStore } from './memory-sync-store';
+import { ReportService } from './report-service';
 import { SyncService, UnaddressableOperationError, type SyncContext } from './sync-service';
 import type { SyncStore } from './sync-store';
 
@@ -203,6 +209,31 @@ for (const harness of storeHarnesses()) {
         await push([itemOp('DELETE', { ...item, deleted_at: 7_000, updated_at: 7_000, version: 2 })]);
         const res = await service.pull(cursor, 500);
         expect(res.items.find((i) => i.id === item.id)?.deleted_at).toBe(7_000);
+      });
+
+      it('targeted reconcile pull returns exactly the requested items, deleted included', async () => {
+        const kept = await seededItem(7);
+        const deleted = await seededItem(0);
+        await push([itemOp('DELETE', { ...deleted, deleted_at: 8_000, updated_at: 8_000, version: 2 })]);
+        const res = SyncPullResponseSchema.parse(await service.pullItems([kept.id, deleted.id, uuid()], 42));
+        expect(res.items.map((i) => i.id).sort()).toEqual([kept.id, deleted.id].sort());
+        expect(res.items.find((i) => i.id === kept.id)?.current_stock).toBe(7);
+        expect(res).toMatchObject({ movements: [], cursor: 42, has_more: false });
+      });
+
+      it('low-stock queries: active items only, and one item’s movements since a time', async () => {
+        const low = await seededItem(3);
+        const gone = await seededItem(1);
+        await push([itemOp('DELETE', { ...gone, deleted_at: 9_000, updated_at: 9_000, version: 2 })]);
+        await push([movementOp(low.id, -1, { createdAt: 5_000 }), movementOp(low.id, -1, { createdAt: 50_000 })]);
+
+        const active = await store.activeItems();
+        expect(active.map((i) => i.id)).toEqual([low.id]);
+        const recent = await store.movementsForItemSince(low.id, 10_000);
+        expect(recent.map((m) => m.created_at)).toEqual([50_000]);
+
+        const report = LowStockReportResponseSchema.parse(await new ReportService(store, () => 50_000 + 1).lowStock());
+        expect(report.items.map((e) => [e.item.id, e.status, e.item.current_stock])).toEqual([[low.id, 'low', 1]]);
       });
 
       it('paginates without losing records', async () => {

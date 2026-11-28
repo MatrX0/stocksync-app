@@ -15,7 +15,7 @@ export default function TabsLayout() {
       screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.bg } }}
     >
       <Tabs.Screen name="index" options={{ title: 'Stock' }} />
-      <Tabs.Screen name="insights" options={{ title: 'Insights' }} />
+      <Tabs.Screen name="insights" options={{ title: 'Low Stock & Insights' }} />
       <Tabs.Screen name="scan" options={{ title: 'Scan' }} />
       <Tabs.Screen name="sync" options={{ title: 'Sync' }} />
       <Tabs.Screen name="settings" options={{ title: 'Settings' }} />

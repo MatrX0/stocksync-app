@@ -36,6 +36,12 @@ export interface SyncStore {
   movementsSyncedSince(since: number, limit: number): Promise<ServerMovement[]>;
   /** One item's ledger, newest first by client time. */
   movementsForItem(itemId: string, limit: number): Promise<StockMovement[]>;
+  /** Items by id (soft-deleted included); unknown ids are absent. Targeted reconcile pull. */
+  getItems(ids: readonly string[]): Promise<ServerItem[]>;
+  /** Every non-deleted item (low-stock report, seed script). */
+  activeItems(): Promise<ServerItem[]>;
+  /** One item's movements with client time `>= since`, newest first (7-day velocity). */
+  movementsForItemSince(itemId: string, since: number): Promise<StockMovement[]>;
 }
 
 export class TransactionReadAfterWriteError extends Error {

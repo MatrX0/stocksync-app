@@ -1,9 +1,14 @@
-import { Stack } from 'expo-router';
+import { Stack, type ErrorBoundaryProps } from 'expo-router';
 import { View } from 'react-native';
-import { ToastHost } from '@/components/ui';
+import { ErrorFallback, ToastHost } from '@/components/ui';
 import { StockAdjustmentSheet } from '@/features/inventory/stock-adjustment-sheet';
 import { useSyncLifecycle } from '@/sync/use-sync-lifecycle';
 import { createStyles, fontFamily, useTheme } from '@/theme';
+
+/** A crash in the signed-in area keeps the theme (root layout survives) and offers a retry. */
+export function ErrorBoundary(props: ErrorBoundaryProps) {
+  return <ErrorFallback {...props} scope="This screen" />;
+}
 
 export default function AppLayout() {
   const styles = useStyles();

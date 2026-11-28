@@ -13,7 +13,7 @@ interface TabMeta {
 
 const TABS: Record<string, TabMeta> = {
   index: { label: 'Stock', icon: 'package' },
-  insights: { label: 'Insights', icon: 'activity' },
+  insights: { label: 'Low stock', icon: 'trending-down' },
   scan: { label: 'Scan', icon: 'maximize' },
   sync: { label: 'Sync', icon: 'refresh-cw' },
   settings: { label: 'Settings', icon: 'sliders' },

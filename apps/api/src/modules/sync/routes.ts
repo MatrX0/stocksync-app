@@ -28,6 +28,8 @@ export function syncRoutes(service: SyncService): FastifyPluginAsync {
 
     app.get('/sync/pull', async (request) => {
       const query = SyncPullQuerySchema.parse(request.query);
+      // Targeted reconcile pull (after a discarded outbox entry): those items only, cursor unchanged.
+      if (query.item_ids) return service.pullItems(query.item_ids, query.since);
       return service.pull(query.since, query.limit);
     });
   };

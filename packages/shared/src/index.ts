@@ -4,3 +4,7 @@ export * from './item';
 export * from './stock-movement';
 export * from './sync';
 export * from './api';
+export * from './stock';
+export * from './reports';
+export * from './push';
+export * from './demo-catalog';

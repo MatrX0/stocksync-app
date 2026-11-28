@@ -170,7 +170,7 @@ describe('sync queue maintenance', () => {
     const { movement } = movementRepo.record({ itemId: item.id, delta: -8, reason: 'DAMAGE', ...actor });
     const [entry] = queue.list();
 
-    expect(queue.discard(entry!.id)).toEqual({ discarded: true, revertedDelta: -8 });
+    expect(queue.discard(entry!.id)).toEqual({ discarded: true, revertedDelta: -8, reconcileItemId: null });
     expect(stockOf()).toBe(50);
     expect(db.select().from(stockMovements).where(eq(stockMovements.id, movement.id)).get()).toBeUndefined();
     expect(queue.list()).toHaveLength(0);
@@ -181,7 +181,7 @@ describe('sync queue maintenance', () => {
     const { movement } = movementRepo.record({ itemId: item.id, delta: -8, reason: 'SALE', ...actor });
     db.update(stockMovements).set({ synced_at: clock }).where(eq(stockMovements.id, movement.id)).run();
 
-    expect(queue.discard(queue.list()[0]!.id)).toEqual({ discarded: true, revertedDelta: null });
+    expect(queue.discard(queue.list()[0]!.id)).toEqual({ discarded: true, revertedDelta: null, reconcileItemId: null });
     expect(stockOf()).toBe(42);
   });
 

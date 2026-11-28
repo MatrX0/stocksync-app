@@ -17,6 +17,15 @@ const EnvSchema = z
     /** Service-account key; literal `\n` sequences (as stored in .env files) are unescaped. */
     FIREBASE_PRIVATE_KEY: optionalString.transform((key) => key?.replace(/\\n/g, '\n')),
     FIREBASE_STORAGE_BUCKET: optionalString,
+    /** Alternative to CLIENT_EMAIL + PRIVATE_KEY: path to a service-account JSON key file (read by the Admin SDK). */
+    GOOGLE_APPLICATION_CREDENTIALS: optionalString,
+
+    /**
+     * Low-stock push alerts when a synced movement crosses `min_stock_threshold`:
+     * fcm = send to registered device tokens (no-op while none are registered),
+     * log = API log only, off = disabled.
+     */
+    LOW_STOCK_ALERTS: z.enum(['fcm', 'log', 'off']).default('fcm'),
 
     // Read by the Admin SDK itself; validated here so misconfiguration is visible at boot.
     FIRESTORE_EMULATOR_HOST: optionalString,
@@ -24,13 +33,16 @@ const EnvSchema = z
     FIREBASE_STORAGE_EMULATOR_HOST: optionalString,
   })
   .superRefine((env, ctx) => {
-    const hasKey = env.FIREBASE_CLIENT_EMAIL !== undefined && env.FIREBASE_PRIVATE_KEY !== undefined;
+    const hasKey =
+      (env.FIREBASE_CLIENT_EMAIL !== undefined && env.FIREBASE_PRIVATE_KEY !== undefined) ||
+      env.GOOGLE_APPLICATION_CREDENTIALS !== undefined;
     const usesEmulators = env.FIRESTORE_EMULATOR_HOST !== undefined;
     if (env.NODE_ENV === 'production' && !hasKey) {
       ctx.addIssue({
         code: 'custom',
         path: ['FIREBASE_PRIVATE_KEY'],
-        message: 'Production requires FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY (service account)',
+        message:
+          'Production requires a service account: FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY, or GOOGLE_APPLICATION_CREDENTIALS (key file)',
       });
     }
     if (env.NODE_ENV === 'production' && usesEmulators) {

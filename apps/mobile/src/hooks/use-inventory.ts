@@ -26,7 +26,7 @@ export interface InventoryCounts {
 }
 
 /** Item ids referenced by outbox entries. Payloads are parsed with Zod, never trusted. */
-function useItemIdsWithPendingChanges(): ReadonlySet<string> {
+export function useItemIdsWithPendingChanges(): ReadonlySet<string> {
   const { data: queue } = useLiveQuery(syncQueueRepository.entriesQuery());
   return useMemo(() => {
     const ids = new Set<string>();

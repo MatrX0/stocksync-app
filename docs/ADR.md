@@ -104,3 +104,39 @@ Structure the repository as a monorepo (`apps/mobile`, `apps/api`, `packages/sha
   - Single source of truth for API contracts and validation errors.
 - **Cons:**
   - Requires slightly more initial Metro bundler configuration in Expo to resolve workspace packages.
+---
+
+## ADR-006: Discard Reconciles Through a Targeted Pull, Not a Full Resync
+
+- **Status:** Accepted
+- **Date:** 2026-11
+
+### Context
+When a user discards a FAILED outbox entry in the Sync Center, the local copy may no longer match the server: a rejected rename stays on the device, a discarded movement's neighbours may have moved server stock, and an item whose `ITEM/CREATE` was dropped exists only locally. The regular cursor pull cannot fix this — the server copy has not *changed*, so it is never returned — and Last-Write-Wins would keep the (newer) discarded local edit anyway.
+
+### Decision
+`discard` records the affected item id in `sync_state` (`reconcile_item_ids`) **in the same SQLite transaction** that removes the outbox row. After its push phase, the SyncEngine calls `GET /sync/pull?item_ids=…` and applies the result without moving the pull cursor:
+- the server copy overwrites local metadata unless another ITEM change for that item is still queued (then normal LWW);
+- stock is reconciled as everywhere else: server stock + this device's own unacknowledged deltas;
+- an item the server does not know, with nothing left queued for it, is soft-deleted locally without an outbox entry (it never existed on the server).
+
+### Consequences
+- **Pros:** Exact, cheap (one request for up to 100 items), and offline-safe: the intent is persisted like an outbox entry and runs on the next successful sync. No full re-download, no special-casing of LWW elsewhere.
+- **Cons:** One more pull mode on the API contract (`item_ids`), and clients must remember not to advance the cursor with its response (documented on `SyncPullQuerySchema`).
+
+---
+
+## ADR-007: Low-Stock Alerts Are Post-Commit, Fire-and-Forget Side Effects
+
+- **Status:** Accepted
+- **Date:** 2026-11
+
+### Context
+A push notification must fire when a synced movement takes an item to or below `min_stock_threshold`. Firestore transactions may be retried under contention, so anything inside the transaction body can run several times; and FCM latency or outages must never slow down or fail a sync.
+
+### Decision
+`SyncService` compares the item's stock status (shared `stockStatus` rule) before and after each *committed* `APPLIED` movement and collects an alert only when the status worsens (healthy → low, healthy/low → out). Alerts are handed to a `LowStockNotifier` port after the batch, without awaiting. The FCM adapter reads tokens from `/push_tokens` (registered via `POST /api/v1/push-tokens`), is a logged no-op while none exist, prunes dead tokens, and never throws. `LOW_STOCK_ALERTS=fcm|log|off` selects the adapter.
+
+### Consequences
+- **Pros:** Replays (`ALREADY_APPLIED`) and contention retries never duplicate alerts; concurrent devices produce exactly one alert per crossing; sync latency is unaffected.
+- **Cons:** Delivery is best-effort (no outbox for notifications); a crash between commit and send loses that alert. Acceptable for an advisory signal — the low-stock report remains the source of truth.
