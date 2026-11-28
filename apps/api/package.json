@@ -8,11 +8,14 @@
     "build": "tsup",
     "start": "node --env-file-if-exists=.env dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:emulator": "firebase emulators:exec --only firestore --project demo-stocksync-test \"vitest run\"",
+    "dev:emulator": "firebase emulators:start --only firestore,auth --project demo-stocksync-test"
   },
   "dependencies": {
     "@stocksync/shared": "workspace:*",
     "fastify": "^5.12.8",
+    "firebase-admin": "^14.5.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

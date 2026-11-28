@@ -1,7 +1,7 @@
 import { MovementReasonSchema, type MovementReason, type StockMovement } from '@stocksync/shared';
 import { router } from 'expo-router';
 import { memo, useEffect, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, Switch, View } from 'react-native';
 import { BottomSheet, Button, Icon, Input, showToast, Text } from '@/components/ui';
 import { formatCount, formatDelta, formatRelative } from '@/domain/format';
 import { MOVEMENT_REASON_LABEL, STOCK_STATUS_LABEL, STOCK_STATUS_TONE } from '@/domain/stock';
@@ -88,14 +88,32 @@ export function StockAdjustmentSheet() {
   const styles = useStyles();
   const { colors } = useTheme();
   const { isOnline } = useNetworkStatus();
-  const { isOpen, item, delta, reason, preview, recentMovements, canCommit, commit } = useStockAdjustment();
+  const {
+    isOpen,
+    item,
+    delta,
+    reason,
+    allowNegative,
+    preview,
+    recentMovements,
+    needsNegativeConfirmation,
+    canCommit,
+    commit,
+  } = useStockAdjustment();
   const [text, setText] = useState('');
+  const [commitError, setCommitError] = useState<string | null>(null);
   const now = Date.now();
 
   // Keep the custom field in step with quick buttons (but don't fight the user's typing).
   useEffect(() => {
     setText((previous) => (parseDelta(previous) === delta ? previous : delta === 0 ? '' : String(delta)));
+    setCommitError(null);
   }, [delta]);
+
+  // A fresh sheet starts without a stale error.
+  useEffect(() => {
+    if (!isOpen) setCommitError(null);
+  }, [isOpen]);
 
   if (!item || !preview) return null;
 
@@ -104,12 +122,16 @@ export function StockAdjustmentSheet() {
   const invalidText = parseDelta(text) === null;
 
   const handleCommit = () => {
-    const result = commit();
-    if (!result) return;
-    if (preview.goesNegative) haptics.warning();
+    const outcome = commit();
+    if (!outcome.ok) {
+      haptics.error();
+      setCommitError(outcome.message);
+      return;
+    }
+    if (outcome.newStock < 0) haptics.warning();
     else haptics.success();
-    const what = `${formatDelta(result.movement.delta)} ${MOVEMENT_REASON_LABEL[result.movement.reason].toLowerCase()} recorded`;
-    showToast(isOnline ? `${what}. Syncing.` : `${what} offline. Syncs when you reconnect.`, {
+    const what = `${formatDelta(outcome.movement.delta)} ${MOVEMENT_REASON_LABEL[outcome.movement.reason].toLowerCase()} recorded`;
+    showToast(isOnline ? `${what}. Queued for sync.` : `${what} offline. Queued for sync.`, {
       tone: isOnline ? 'synced' : 'pending',
       icon: isOnline ? 'check' : 'cloud-off',
     });
@@ -118,7 +140,9 @@ export function StockAdjustmentSheet() {
   const commitLabel =
     delta === 0
       ? 'Choose an amount'
-      : `Record ${formatDelta(delta)} as ${MOVEMENT_REASON_LABEL[reason].toLowerCase()}`;
+      : needsNegativeConfirmation
+        ? 'Confirm below-zero stock first'
+        : `Record ${formatDelta(delta)} as ${MOVEMENT_REASON_LABEL[reason].toLowerCase()}`;
 
   return (
     <BottomSheet
@@ -128,11 +152,16 @@ export function StockAdjustmentSheet() {
       subtitle={`${item.sku}   min ${item.min_stock_threshold}`}
       footer={
         <View style={styles.footer}>
+          {commitError ? (
+            <Text variant="caption" tone="failed" accessibilityRole="alert">
+              {commitError}
+            </Text>
+          ) : null}
           <Button title={commitLabel} size="lg" onPress={handleCommit} disabled={!canCommit} haptic={false} />
           <Text variant="caption" tone="muted" align="center">
             {isOnline
-              ? 'Saved on this device first, then sent to the server.'
-              : 'You are offline. This change is saved on this device and syncs later.'}
+              ? 'Saved on this device in one step, then queued for the server.'
+              : 'You are offline. Saved on this device and queued for sync.'}
           </Text>
         </View>
       }
@@ -163,11 +192,31 @@ export function StockAdjustmentSheet() {
         needleTone={delta === 0 ? 'neutral' : nextTone}
       />
 
-      {delta !== 0 && preview.nextStatus !== 'healthy' ? (
+      {preview.goesNegative ? (
+        <View style={[styles.negative, allowNegative ? styles.negativeConfirmed : null]}>
+          <View style={styles.negativeText}>
+            <Text variant="bodyStrong" tone="failed">
+              Stock would go below zero
+            </Text>
+            <Text variant="caption" tone="muted">
+              Only record this if the shelf really differs from the system. Follow up with an audit count.
+            </Text>
+          </View>
+          <Switch
+            accessibilityLabel="Record anyway, below zero"
+            value={allowNegative}
+            onValueChange={(value) => {
+              haptics.select();
+              stockAdjustmentActions.setAllowNegative(value);
+            }}
+            trackColor={{ false: colors.borderStrong, true: colors.failed }}
+            thumbColor={colors.surface}
+            ios_backgroundColor={colors.borderStrong}
+          />
+        </View>
+      ) : delta !== 0 && preview.nextStatus !== 'healthy' ? (
         <Text variant="caption" tone={preview.nextStatus === 'out' ? 'failed' : 'pending'}>
-          {preview.goesNegative
-            ? 'Stock goes below zero. The change is kept and flagged for an audit count.'
-            : `${STOCK_STATUS_LABEL[preview.nextStatus]} after this change (threshold ${item.min_stock_threshold}).`}
+          {`${STOCK_STATUS_LABEL[preview.nextStatus]} after this change (threshold ${item.min_stock_threshold}).`}
         </Text>
       ) : null}
 
@@ -292,4 +341,16 @@ const useStyles = createStyles((t) => ({
   },
   ledgerLine: { flexDirection: 'row', alignItems: 'center', gap: t.spacing.md, minHeight: 36 },
   ledgerDelta: { minWidth: 48 },
+  negative: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: t.spacing.md,
+    padding: t.spacing.md,
+    borderRadius: t.radius.control,
+    borderWidth: 1,
+    borderColor: t.colors.failed,
+    backgroundColor: t.colors.failedSoft,
+  },
+  negativeConfirmed: { borderStyle: 'dashed' },
+  negativeText: { flex: 1, gap: t.spacing.xxs },
 }));

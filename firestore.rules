@@ -1,0 +1,57 @@
+rules_version = '2';
+
+// ===============================================================
+// StockSync — Cloud Firestore Security Rules (prototype, review before launch)
+// ===============================================================
+//
+// Access model (CLAUDE.md §3.1, ADR-003):
+//   - Mobile clients NEVER read or write Firestore directly. They keep a local SQLite
+//     database and synchronize through the Node.js API (apps/api).
+//   - apps/api uses the Firebase Admin SDK, which bypasses these rules. It enforces
+//     authentication (Firebase ID tokens), Zod validation, idempotency and
+//     transactional stock deltas.
+//   - Therefore every client request is denied — including signed-in users — so a
+//     leaked web API key or a modified client cannot bypass the delta ledger, LWW
+//     conflict rules or the audit trail.
+//
+// ===============================================================
+// Assumed Data Model (written only by the Admin SDK)
+// ===============================================================
+//
+// Collection: items
+// Document ID: client-generated UUIDv4
+// Fields:
+//   - sku: string (required, 1-64 chars)
+//   - barcode: string | null (optional, <= 128 chars)
+//   - name: string (required, 1-200 chars)
+//   - category: string (required, 1-100 chars)
+//   - current_stock: int (required, may be negative; changed only via movements)
+//   - min_stock_threshold: int (required, >= 0)
+//   - version: int (required, >= 1)
+//   - updated_at: timestamp (required, client clock, Last-Write-Wins key)
+//   - deleted_at: timestamp | null (soft delete; final once set)
+//   - server_updated_at: timestamp (required, server clock, pull cursor)
+//
+// Collection: stock_movements
+// Document ID: client-generated UUIDv4 (idempotency key, immutable)
+// Fields:
+//   - item_id: string (required, UUIDv4 of an items document)
+//   - delta: int (required, non-zero)
+//   - reason: string (required, one of SALE | RESTOCK | DAMAGE | AUDIT)
+//   - user_id: string (required, Firebase UID taken from the verified token)
+//   - device_id: string (required)
+//   - client_created_at: timestamp (required)
+//   - server_synced_at: timestamp (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny, with no exceptions: no client read, list, create, update or
+    // delete on any current or future collection.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

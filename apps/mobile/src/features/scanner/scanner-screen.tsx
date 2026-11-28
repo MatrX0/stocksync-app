@@ -3,7 +3,8 @@ import { router, useIsFocused } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Linking, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BottomSheet, Button, IconButton, Input, NetworkSyncBanner, Text } from '@/components/ui';
+import { BottomSheet, Button, IconButton, Input, Text } from '@/components/ui';
+import { NetworkSyncBanner } from '@/features/sync-status/network-status-banner';
 import { useIsAdjustingStock, useScanFlow } from '@/hooks';
 import { haptics } from '@/lib/haptics';
 import { createStyles, useTheme } from '@/theme';
@@ -23,7 +24,7 @@ export function ScannerScreen() {
   const [torch, setTorch] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualCode, setManualCode] = useState('');
-  const { result, submitCode, simulateScan, clear } = useScanFlow();
+  const { result, onCameraCode, submitCode, simulateScan, clear } = useScanFlow();
 
   const notFound = result?.kind === 'not-found' ? result : null;
   const paused = !isFocused || isAdjusting || manualOpen || notFound !== null;
@@ -43,7 +44,8 @@ export function ScannerScreen() {
     else haptics.warning();
   };
 
-  const onBarcodeScanned = (scan: BarcodeScanningResult) => react(submitCode(scan.data));
+  // Lookup is a synchronous local SQLite query: the sheet opens in the same frame.
+  const onBarcodeScanned = (scan: BarcodeScanningResult) => react(onCameraCode(scan.data, paused));
 
   const submitManual = () => {
     const outcome = submitCode(manualCode);
@@ -62,7 +64,7 @@ export function ScannerScreen() {
           active={isFocused}
           enableTorch={torch}
           barcodeScannerSettings={{ barcodeTypes: BARCODE_TYPES }}
-          onBarcodeScanned={paused ? undefined : onBarcodeScanned}
+          onBarcodeScanned={onBarcodeScanned}
         />
       ) : null}
 

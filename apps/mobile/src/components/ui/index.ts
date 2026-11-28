@@ -10,7 +10,6 @@ export { Icon, iconFont, type IconName } from './icon';
 export { IconButton } from './icon-button';
 export { Input, type InputProps } from './input';
 export { MiniBars } from './mini-bars';
-export { NetworkSyncBanner } from './network-sync-banner';
 export { ScreenHeader } from './screen-header';
 export { SegmentedControl } from './segmented-control';
 export { Skeleton, SkeletonCard, SkeletonList } from './skeleton';

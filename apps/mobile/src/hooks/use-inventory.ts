@@ -1,9 +1,15 @@
-import { MovementSyncPayloadSchema, ItemSyncPayloadSchema, type Item, type ItemInputDraft, type StockMovement } from '@stocksync/shared';
+import {
+  ItemSyncPayloadSchema,
+  MovementSyncPayloadSchema,
+  type Item,
+  type ItemInputDraft,
+  type StockMovement,
+} from '@stocksync/shared';
+import { useLiveQuery } from 'drizzle-orm/expo-sqlite';
 import { useMemo } from 'react';
-import { useStore } from 'zustand';
+import { itemRepository, movementRepository, syncQueueRepository } from '@/db';
 import { stockStatus, type StockStatus } from '@/domain/stock';
-import { mockBackend } from '@/mocks';
-import type { MockState } from '@/mocks/mock-backend';
+import { notifyLocalChange } from '@/sync';
 
 export type InventoryFilter = 'all' | 'low' | 'out';
 
@@ -19,14 +25,9 @@ export interface InventoryCounts {
   out: number;
 }
 
-const selectItems = (s: MockState) => s.items;
-const selectQueue = (s: MockState) => s.queue;
-const selectHydrated = (s: MockState) => s.hydrated;
-const selectMovements = (s: MockState) => s.movements;
-
-/** Item ids referenced by unsynced outbox entries. Payloads are parsed, never trusted. */
+/** Item ids referenced by outbox entries. Payloads are parsed with Zod, never trusted. */
 function useItemIdsWithPendingChanges(): ReadonlySet<string> {
-  const queue = useStore(mockBackend.store, selectQueue);
+  const { data: queue } = useLiveQuery(syncQueueRepository.entriesQuery());
   return useMemo(() => {
     const ids = new Set<string>();
     for (const entry of queue) {
@@ -36,37 +37,20 @@ function useItemIdsWithPendingChanges(): ReadonlySet<string> {
       } catch {
         continue;
       }
-      const parsed =
-        entry.entity_type === 'MOVEMENT'
-          ? MovementSyncPayloadSchema.safeParse(raw)
-          : ItemSyncPayloadSchema.safeParse(raw);
-      if (!parsed.success) continue;
-      ids.add('item_id' in parsed.data ? parsed.data.item_id : parsed.data.id);
+      if (entry.entity_type === 'MOVEMENT') {
+        const parsed = MovementSyncPayloadSchema.safeParse(raw);
+        if (parsed.success) ids.add(parsed.data.item_id);
+      } else {
+        const parsed = ItemSyncPayloadSchema.safeParse(raw);
+        if (parsed.success) ids.add(parsed.data.id);
+      }
     }
     return ids;
   }, [queue]);
 }
 
-function useActiveInventory(): InventoryItem[] {
-  const items = useStore(mockBackend.store, selectItems);
-  const pending = useItemIdsWithPendingChanges();
-  return useMemo(
-    () =>
-      items
-        .filter((item) => item.deleted_at === null)
-        .map((item) => ({ ...item, status: stockStatus(item), hasPendingChanges: pending.has(item.id) }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [items, pending],
-  );
-}
-
-function matches(item: Item, term: string): boolean {
-  return (
-    item.name.toLowerCase().includes(term) ||
-    item.sku.toLowerCase().includes(term) ||
-    item.category.toLowerCase().includes(term) ||
-    (item.barcode?.includes(term) ?? false)
-  );
+function decorate(item: Item, pending: ReadonlySet<string>): InventoryItem {
+  return { ...item, status: stockStatus(item), hasPendingChanges: pending.has(item.id) };
 }
 
 export interface UseInventoryResult {
@@ -76,60 +60,53 @@ export interface UseInventoryResult {
   counts: InventoryCounts;
 }
 
-/**
- * Active inventory, searched and filtered.
- * Phase 3: backed by `itemRepository.activeItemsQuery()` via useLiveQuery.
- */
+/** Active items from local SQLite (live: re-renders on every items write), searched + filtered. */
 export function useInventory({ search, filter }: { search: string; filter: InventoryFilter }): UseInventoryResult {
-  const hydrated = useStore(mockBackend.store, selectHydrated);
-  const all = useActiveInventory();
+  const term = search.trim();
+  const { data, updatedAt } = useLiveQuery(itemRepository.activeItemsQuery(term), [term]);
+  const pending = useItemIdsWithPendingChanges();
 
   return useMemo(() => {
-    const term = search.trim().toLowerCase();
-    const searched = term ? all.filter((item) => matches(item, term)) : all;
+    const searched = data.map((item) => decorate(item, pending));
     const counts: InventoryCounts = {
       all: searched.length,
       low: searched.filter((i) => i.status === 'low').length,
       out: searched.filter((i) => i.status === 'out').length,
     };
     const items = filter === 'all' ? searched : searched.filter((item) => item.status === filter);
-    return { isLoading: !hydrated, items, counts };
-  }, [all, search, filter, hydrated]);
+    return { isLoading: updatedAt === undefined, items, counts };
+  }, [data, pending, filter, updatedAt]);
 }
 
 export function useInventoryItem(itemId: string | null | undefined): InventoryItem | undefined {
-  const all = useActiveInventory();
-  return useMemo(() => all.find((item) => item.id === itemId), [all, itemId]);
+  const id = itemId ?? '';
+  const { data } = useLiveQuery(itemRepository.byIdQuery(id), [id]);
+  const pending = useItemIdsWithPendingChanges();
+  const item = data[0];
+  return useMemo(() => (item ? decorate(item, pending) : undefined), [item, pending]);
 }
 
-/** Most recent ledger entries for one item, newest first. */
+/** Most recent ledger entries for one item, newest first (live). */
 export function useItemMovements(itemId: string | null | undefined, limit = 4): StockMovement[] {
-  const movements = useStore(mockBackend.store, selectMovements);
-  return useMemo(
-    () => (itemId ? movements.filter((m) => m.item_id === itemId).slice(0, limit) : []),
-    [movements, itemId, limit],
-  );
+  const id = itemId ?? '';
+  const { data } = useLiveQuery(movementRepository.byItemQuery(id, limit), [id, limit]);
+  return id ? data : [];
 }
 
-/** Finds an active item by scanned barcode or typed SKU (case-insensitive). */
-export function findItemByCode(code: string): Item | undefined {
-  const normalized = code.trim();
-  if (!normalized) return undefined;
-  const upper = normalized.toUpperCase();
-  return mockBackend.store
-    .getState()
-    .items.find((item) => item.deleted_at === null && (item.barcode === normalized || item.sku.toUpperCase() === upper));
+/** Runs a local write, then lets the SyncEngine pick it up (debounced). */
+function withSync<T>(write: () => T): T {
+  const result = write();
+  notifyLocalChange();
+  return result;
 }
 
-/** Stable mutation functions — calling components do not subscribe to inventory state. */
+/** Stable, synchronous local commands — calling components don't subscribe to state. */
 export const inventoryActions = {
-  createItem: (draft: ItemInputDraft): Item => mockBackend.actions.createItem(draft),
-  updateItem: (id: string, draft: ItemInputDraft): Item => mockBackend.actions.updateItem(id, draft),
-  deleteItem: (id: string): Item => mockBackend.actions.deleteItem(id),
-  findByCode: findItemByCode,
-  /** Demo helper for "Simulate scan": a random active item that has a barcode. */
-  sampleScannableCode: (): string | undefined => {
-    const candidates = mockBackend.store.getState().items.filter((i) => i.deleted_at === null && i.barcode);
-    return candidates[Math.floor(Math.random() * candidates.length)]?.barcode ?? undefined;
-  },
+  createItem: (draft: ItemInputDraft): Item => withSync(() => itemRepository.create(draft)),
+  updateItem: (id: string, draft: ItemInputDraft): Item => withSync(() => itemRepository.update(id, draft)),
+  deleteItem: (id: string): Item => withSync(() => itemRepository.softDelete(id)),
+  /** Scanner lookup: local SQLite only, resolves synchronously. */
+  findByCode: (code: string): Item | undefined => itemRepository.findByCode(code),
+  /** For "Simulate barcode scan": a random barcode that exists locally. */
+  sampleScannableCode: (): string | undefined => itemRepository.sampleBarcode(),
 };

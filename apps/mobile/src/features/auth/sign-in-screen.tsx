@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, View, type TextInputInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, Input, Text } from '@/components/ui';
+import { demoActions } from '@/hooks';
 import { haptics } from '@/lib/haptics';
 import { createStyles } from '@/theme';
 import { continueAsDemo, describeAuthError, signIn } from './auth-service';
@@ -49,6 +50,13 @@ export function SignInScreen() {
     setBusy('demo');
     haptics.success();
     await continueAsDemo();
+    // First demo run on this device: fill the (empty) local database with the sample
+    // warehouse. Existing local data is never touched. Demo sessions never sync.
+    try {
+      demoActions.loadSampleData();
+    } catch {
+      // Demo still opens with whatever is on the device.
+    }
   }
 
   return (
@@ -132,7 +140,7 @@ export function SignInScreen() {
             accessibilityHint="Opens the app with sample warehouse data. Nothing is sent to a server."
           />
           <Text variant="caption" tone="muted" align="center">
-            Sample warehouse data, stored only on this device.
+            Loads a sample warehouse into this device’s local database. Nothing is sent anywhere.
           </Text>
         </View>
       </ScrollView>

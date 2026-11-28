@@ -1,10 +1,11 @@
 import type { Item, SyncQueueEntry, SyncStatus } from '@stocksync/shared';
+import { useLiveQuery } from 'drizzle-orm/expo-sqlite';
 import { useMemo } from 'react';
-import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
+import { itemRepository, syncQueueRepository } from '@/db';
+import type { DiscardResult } from '@/db/repositories/sync-queue';
 import { summarizeSyncEntry, type SyncEntrySummary } from '@/domain/sync-summary';
-import { mockBackend } from '@/mocks';
-import type { MockState, SyncRunResult } from '@/mocks/mock-backend';
+import { requestSync, syncEngine, useSyncEngineStore, type SyncEngineStatus } from '@/sync';
 
 export interface SyncQueueRow {
   entry: SyncQueueEntry;
@@ -25,40 +26,60 @@ export interface SyncCounts {
 /** Attention first: failed entries need a decision, in-progress ones are moving. */
 const GROUP_ORDER: SyncStatus[] = ['FAILED', 'IN_PROGRESS', 'PENDING'];
 
-const selectCounts = (s: MockState): SyncCounts => {
-  let pending = 0;
-  let inProgress = 0;
-  let failed = 0;
-  for (const entry of s.queue) {
-    if (entry.status === 'PENDING') pending += 1;
-    else if (entry.status === 'IN_PROGRESS') inProgress += 1;
-    else failed += 1;
-  }
-  return { pending, inProgress, failed };
-};
-
-/** Lightweight subscription for badges and the banner (no payload parsing). */
-export function useSyncCounts(): SyncCounts & { isSyncing: boolean; lastSyncedAt: number | null } {
-  return useStore(
-    mockBackend.store,
-    useShallow((s) => ({ ...selectCounts(s), isSyncing: s.isSyncing, lastSyncedAt: s.lastSyncedAt })),
-  );
+export interface SyncState extends SyncCounts {
+  /** True while the SyncEngine is talking to the server. */
+  isSyncing: boolean;
+  /** Server time of the last completed push + pull; null until the first one. */
+  lastSyncedAt: number | null;
+  /** Engine status (disabled = demo / no account, waiting-retry = backoff, …). */
+  engineStatus: SyncEngineStatus;
+  lastError: string | null;
+  nextRetryAt: number | null;
 }
 
-export interface UseSyncQueueResult {
+/** Lightweight live subscription for the status banner and tab badge (GROUP BY status). */
+export function useSyncCounts(): SyncState {
+  const { data } = useLiveQuery(syncQueueRepository.statusCountsQuery());
+  const engine = useSyncEngineStore(
+    useShallow((s) => ({
+      status: s.status,
+      lastSyncedAt: s.lastSyncedAt,
+      lastError: s.lastError,
+      nextRetryAt: s.nextRetryAt,
+    })),
+  );
+  return useMemo(() => {
+    const counts = { pending: 0, inProgress: 0, failed: 0 };
+    for (const row of data) {
+      if (row.status === 'PENDING') counts.pending = row.value;
+      else if (row.status === 'IN_PROGRESS') counts.inProgress = row.value;
+      else counts.failed = row.value;
+    }
+    return {
+      ...counts,
+      isSyncing: engine.status === 'syncing' || counts.inProgress > 0,
+      lastSyncedAt: engine.lastSyncedAt,
+      engineStatus: engine.status,
+      lastError: engine.lastError,
+      nextRetryAt: engine.nextRetryAt,
+    };
+  }, [data, engine]);
+}
+
+export interface UseSyncQueueResult extends SyncState {
   isLoading: boolean;
   groups: SyncQueueGroup[];
   counts: SyncCounts;
-  isSyncing: boolean;
-  lastSyncedAt: number | null;
 }
 
-/** The outbox, grouped by status. Phase 3: `syncQueueRepository.entriesQuery()` + SyncEngine. */
+/** The persisted outbox (`sync_queue`), live and grouped by status. */
 export function useSyncQueue(): UseSyncQueueResult {
-  const queue = useStore(mockBackend.store, (s) => s.queue);
-  const items = useStore(mockBackend.store, (s) => s.items);
-  const hydrated = useStore(mockBackend.store, (s) => s.hydrated);
-  const { isSyncing, lastSyncedAt } = useSyncCounts();
+  const queueQuery = useLiveQuery(syncQueueRepository.entriesQuery());
+  const itemsQuery = useLiveQuery(itemRepository.everyItemQuery());
+  const state = useSyncCounts();
+  const queue = queueQuery.data;
+  const items = itemsQuery.data;
+  const isLoading = queueQuery.updatedAt === undefined;
 
   return useMemo(() => {
     const itemsById = new Map<string, Item>(items.map((item) => [item.id, item]));
@@ -68,19 +89,24 @@ export function useSyncQueue(): UseSyncQueueResult {
         .filter((entry) => entry.status === status)
         .map((entry) => ({ entry, summary: summarizeSyncEntry(entry, itemsById) })),
     }));
-    const counts = {
-      pending: groups[2]?.rows.length ?? 0,
-      inProgress: groups[1]?.rows.length ?? 0,
-      failed: groups[0]?.rows.length ?? 0,
-    };
-    return { isLoading: !hydrated, groups, counts, isSyncing, lastSyncedAt };
-  }, [queue, items, hydrated, isSyncing, lastSyncedAt]);
+    const counts = { pending: state.pending, inProgress: state.inProgress, failed: state.failed };
+    return { ...state, isLoading, groups, counts };
+  }, [queue, items, state, isLoading]);
 }
 
-/** Stable sync commands. */
+/** Outbox commands. Retries are handed straight to the SyncEngine. */
 export const syncActions = {
-  syncAll: (): Promise<SyncRunResult> => mockBackend.actions.syncNow(),
-  retry: (queueId: string): void => mockBackend.actions.retry(queueId),
-  retryAllFailed: (): void => mockBackend.actions.retryAllFailed(),
-  discard: (queueId: string): void => mockBackend.actions.discard(queueId),
+  /** Manual "Sync now": push + pull immediately, skipping any backoff wait. */
+  syncNow: () => syncEngine.requestSync('manual'),
+  retry: (queueId: string): boolean => {
+    const changed = syncQueueRepository.retry(queueId);
+    if (changed) requestSync('manual');
+    return changed;
+  },
+  retryAllFailed: (): number => {
+    const changed = syncQueueRepository.retryAllFailed();
+    if (changed > 0) requestSync('manual');
+    return changed;
+  },
+  discard: (queueId: string): DiscardResult => syncQueueRepository.discard(queueId),
 };

@@ -17,6 +17,8 @@ import { EmptyState, iconFont } from '@/components/ui';
 import { db } from '@/db';
 import migrations from '@/db/migrations/migrations';
 import { startAuth, useAuthStatus } from '@/features/auth/auth-store';
+import { loadDeviceId, useDeviceId } from '@/lib/device-id';
+import { startNetworkMonitor } from '@/lib/network-state';
 import { createStyles, ThemeProvider, useThemeController } from '@/theme';
 
 // Keep the native splash up until fonts, theme preference and session are ready,
@@ -48,15 +50,22 @@ function RootNavigator() {
   const { theme, hydrated } = useThemeController();
   // If a font fails to load, fall back to system fonts rather than block the app.
   const [fontsLoaded, fontError] = useFonts(FONTS);
-  // Phase 1 SQLite schema stays migrated; the UI reads mock hooks until the swap.
+  // Local SQLite is the UI's source of truth; screens render only after migrations ran.
   const migration = useMigrations(db, migrations);
   const authStatus = useAuthStatus();
+  // Every movement is stamped with this id, so it must exist before any screen can write.
+  const deviceId = useDeviceId();
 
   useEffect(() => startAuth(), []);
+  useEffect(() => startNetworkMonitor(), []);
+  useEffect(() => {
+    void loadDeviceId();
+  }, []);
 
   const ready =
     (fontsLoaded || fontError !== null) &&
     hydrated &&
+    deviceId !== null &&
     authStatus !== 'initializing' &&
     (migration.success || migration.error !== undefined);
 

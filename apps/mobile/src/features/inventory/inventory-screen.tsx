@@ -8,12 +8,12 @@ import {
   EmptyState,
   IconButton,
   Input,
-  NetworkSyncBanner,
   ScreenHeader,
   SkeletonList,
 } from '@/components/ui';
 import { plural } from '@/domain/format';
-import { useInventory, type InventoryFilter, type InventoryItem } from '@/hooks';
+import { NetworkSyncBanner } from '@/features/sync-status/network-status-banner';
+import { demoActions, useCanLoadSampleData, useInventory, type InventoryFilter, type InventoryItem } from '@/hooks';
 import { createStyles } from '@/theme';
 import { InventoryRow } from './inventory-row';
 
@@ -31,6 +31,7 @@ export function InventoryScreen() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<InventoryFilter>('all');
   const { isLoading, items, counts } = useInventory({ search, filter });
+  const canLoadSample = useCanLoadSampleData();
 
   const addItem = useCallback(() => router.push('/items/new'), []);
   const term = search.trim();
@@ -102,7 +103,19 @@ export function InventoryScreen() {
                 title={EMPTY_COPY[filter].title}
                 body={EMPTY_COPY[filter].body}
                 action={
-                  filter === 'all' ? <Button title="Add item" icon="plus" onPress={addItem} /> : undefined
+                  filter === 'all' ? (
+                    <View style={styles.emptyActions}>
+                      <Button title="Add item" icon="plus" onPress={addItem} />
+                      {canLoadSample ? (
+                        <Button
+                          title="Load sample warehouse"
+                          variant="ghost"
+                          icon="package"
+                          onPress={() => void demoActions.loadSampleData()}
+                        />
+                      ) : null}
+                    </View>
+                  ) : undefined
                 }
               />
             )
@@ -123,4 +136,5 @@ const useStyles = createStyles((t) => ({
   chips: { gap: t.spacing.sm },
   list: { paddingHorizontal: t.spacing.lg, paddingBottom: t.spacing.xxl },
   separator: { height: t.spacing.sm },
+  emptyActions: { gap: t.spacing.sm, alignItems: 'stretch' },
 }));

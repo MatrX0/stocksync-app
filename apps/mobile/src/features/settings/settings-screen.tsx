@@ -1,11 +1,12 @@
 import Constants from 'expo-constants';
 import type { ReactNode } from 'react';
 import { Alert, ScrollView, Switch, View } from 'react-native';
-import { Button, Card, Icon, NetworkSyncBanner, ScreenHeader, SegmentedControl, showToast, Text } from '@/components/ui';
+import { Button, Card, Icon, ScreenHeader, SegmentedControl, showToast, Text } from '@/components/ui';
+import { NetworkSyncBanner } from '@/features/sync-status/network-status-banner';
 import { signOut } from '@/features/auth/auth-service';
 import { useSessionUser } from '@/features/auth/auth-store';
 import { plural } from '@/domain/format';
-import { demoActions, useDeviceInfo, useNetworkStatus, useSyncCounts } from '@/hooks';
+import { demoActions, useCanLoadSampleData, useDeviceInfo, useNetworkStatus, useSyncCounts } from '@/hooks';
 import { haptics } from '@/lib/haptics';
 import { createStyles, useTheme, useThemeController, type ColorScheme } from '@/theme';
 
@@ -33,7 +34,7 @@ function InfoRow({ label, value }: { label: string; value: string }) {
       <Text variant="body" tone="muted">
         {label}
       </Text>
-      <Text variant="mono" selectable>
+      <Text variant="mono" selectable numberOfLines={1} ellipsizeMode="middle" style={styles.infoValue}>
         {value}
       </Text>
     </View>
@@ -44,19 +45,48 @@ export function SettingsScreen() {
   const styles = useStyles();
   const { colors } = useTheme();
   const { theme, setScheme } = useThemeController();
-  const { simulatedOffline, setSimulatedOffline } = useNetworkStatus();
+  const { simulatedOffline, setSimulatedOffline, deviceOnline, connectionType } = useNetworkStatus();
   const { pending, inProgress, failed } = useSyncCounts();
   const user = useSessionUser();
   const device = useDeviceInfo();
+  const canLoadSample = useCanLoadSampleData();
   const unsynced = pending + inProgress + failed;
 
   const toggleOffline = (offline: boolean) => {
     haptics.select();
     setSimulatedOffline(offline);
-    showToast(offline ? 'Offline mode on. Changes stay on this device.' : 'Back online. Syncing waiting changes.', {
+    showToast(offline ? 'Simulated offline on. Changes stay queued here.' : 'Simulated offline off.', {
       tone: offline ? 'pending' : 'synced',
       icon: offline ? 'wifi-off' : 'wifi',
     });
+  };
+
+  const loadSample = () => {
+    const loaded = demoActions.loadSampleData();
+    showToast(loaded ? 'Sample warehouse loaded' : 'Sample data only loads into an empty device', {
+      tone: loaded ? 'synced' : 'pending',
+      icon: loaded ? 'package' : 'info',
+    });
+  };
+
+  const confirmErase = () => {
+    Alert.alert(
+      'Erase this device’s data?',
+      unsynced > 0
+        ? `Deletes all items, movements and the outbox. ${plural(unsynced, 'change')} not synced yet will be lost for good.`
+        : 'Deletes all items, movements and the outbox on this device.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Erase',
+          style: 'destructive',
+          onPress: () => {
+            demoActions.eraseLocalData();
+            showToast('Local data erased', { tone: 'neutral', icon: 'trash-2' });
+          },
+        },
+      ],
+    );
   };
 
   const confirmSignOut = () => {
@@ -70,20 +100,6 @@ export function SettingsScreen() {
         { text: 'Sign out', style: 'destructive', onPress: () => void signOut() },
       ],
     );
-  };
-
-  const confirmReset = () => {
-    Alert.alert('Reset demo data?', 'Restores the 15 sample items, movements and sync queue. Your demo changes are lost.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Reset',
-        style: 'destructive',
-        onPress: () => {
-          demoActions.reset();
-          showToast('Demo data restored', { tone: 'neutral', icon: 'rotate-ccw' });
-        },
-      },
-    ]);
   };
 
   return (
@@ -102,8 +118,8 @@ export function SettingsScreen() {
                 <Text variant="heading">Simulate offline mode</Text>
                 <Text variant="caption" tone="muted">
                   {simulatedOffline
-                    ? 'Sync is paused. New stock changes queue on this device.'
-                    : 'Cut the connection to see changes queue up, then sync on return.'}
+                    ? 'The app behaves as if offline, whatever the device connection.'
+                    : 'Test offline behavior without airplane mode.'}
                 </Text>
               </View>
               <Switch
@@ -115,6 +131,9 @@ export function SettingsScreen() {
                 ios_backgroundColor={colors.borderStrong}
               />
             </View>
+          </Card>
+          <Card style={styles.info}>
+            <InfoRow label="Device connection" value={deviceOnline ? connectionType : 'offline'} />
           </Card>
         </Section>
 
@@ -144,8 +163,11 @@ export function SettingsScreen() {
           <Button title="Sign out" variant="secondary" icon="log-out" onPress={confirmSignOut} />
         </Section>
 
-        <Section title="Demo data">
-          <Button title="Reset demo data" variant="danger" icon="rotate-ccw" onPress={confirmReset} />
+        <Section title="Local data">
+          {canLoadSample ? (
+            <Button title="Load sample warehouse" variant="secondary" icon="package" onPress={loadSample} />
+          ) : null}
+          <Button title="Erase this device’s data" variant="danger" icon="trash-2" onPress={confirmErase} />
         </Section>
 
         <Section title="This device">
@@ -187,4 +209,5 @@ const useStyles = createStyles((t) => ({
   },
   info: { gap: t.spacing.md },
   infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: t.spacing.md },
+  infoValue: { flexShrink: 1 },
 }));

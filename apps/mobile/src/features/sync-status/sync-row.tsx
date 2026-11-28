@@ -1,8 +1,8 @@
 import { memo, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, View } from 'react-native';
-import { Button, Card, Icon, Text } from '@/components/ui';
+import { Button, Card, Icon, showToast, Text } from '@/components/ui';
 import { formatClock } from '@/domain/format';
-import { syncActions, type SyncQueueRow } from '@/hooks';
+import { SyncEntryBusyError, syncActions, type SyncQueueRow } from '@/hooks';
 import { createStyles, useTheme } from '@/theme';
 
 const STATUS_ICON = { PENDING: 'clock', FAILED: 'alert-triangle' } as const;
@@ -16,7 +16,22 @@ function confirmDiscard(row: SyncQueueRow) {
       : 'This edit will never reach the server. The copy on this device stays as it is.',
     [
       { text: 'Keep', style: 'cancel' },
-      { text: 'Discard', style: 'destructive', onPress: () => syncActions.discard(row.entry.id) },
+      {
+        text: 'Discard',
+        style: 'destructive',
+        onPress: () => {
+          try {
+            syncActions.discard(row.entry.id);
+            showToast('Change discarded', { tone: 'neutral', icon: 'trash-2' });
+          } catch (error) {
+            const message =
+              error instanceof SyncEntryBusyError
+                ? 'This change is being sent right now. Try again in a moment.'
+                : 'The change could not be discarded.';
+            showToast(message, { tone: 'failed', icon: 'alert-triangle' });
+          }
+        },
+      },
     ],
   );
 }

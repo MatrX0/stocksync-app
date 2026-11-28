@@ -71,6 +71,16 @@ export const syncQueue = sqliteTable(
   (t) => [index('sync_queue_status_idx').on(t.status)],
 );
 
+/**
+ * Small key/value table for sync bookkeeping (pull cursor, last successful sync).
+ * Lives in SQLite — not AsyncStorage — so the cursor commits in the SAME transaction as
+ * the pulled rows: a crash can never advance the cursor past data that was not stored.
+ */
+export const syncState = sqliteTable('sync_state', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+});
+
 export type ItemRow = typeof items.$inferSelect;
 export type StockMovementRow = typeof stockMovements.$inferSelect;
 export type SyncQueueRow = typeof syncQueue.$inferSelect;

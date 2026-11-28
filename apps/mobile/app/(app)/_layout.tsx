@@ -1,12 +1,15 @@
 import { Stack } from 'expo-router';
 import { View } from 'react-native';
 import { ToastHost } from '@/components/ui';
-import { StockAdjustmentSheet } from '@/features/stock-adjustment/stock-adjustment-sheet';
+import { StockAdjustmentSheet } from '@/features/inventory/stock-adjustment-sheet';
+import { useSyncLifecycle } from '@/sync/use-sync-lifecycle';
 import { createStyles, fontFamily, useTheme } from '@/theme';
 
 export default function AppLayout() {
   const styles = useStyles();
   const { colors } = useTheme();
+  // Signed-in area: run the SyncEngine (startup, reconnect, foreground triggers).
+  useSyncLifecycle();
   return (
     <View style={styles.root}>
       <Stack

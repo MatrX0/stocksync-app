@@ -1,28 +1,23 @@
 import type { Item } from '@stocksync/shared';
 import { useCallback, useRef, useState } from 'react';
+import { debounceScan, type LastScan } from '@/domain/scan-debounce';
 import { inventoryActions } from './use-inventory';
 import { stockAdjustmentActions } from './use-stock-adjustment';
 
 export type ScanResult = { kind: 'found'; item: Item; code: string } | { kind: 'not-found'; code: string };
 
-/** The same code is ignored for this long, so a barcode held in view doesn't re-trigger. */
-const DUPLICATE_WINDOW_MS = 2500;
+/** A barcode must leave the view this long before it is accepted again. */
+export const DUPLICATE_SCAN_WINDOW_MS = 1500;
 
 /**
- * Scan → lookup → open the stock adjustment sheet. Works identically for camera
- * scans, typed SKUs and simulated scans.
+ * Scan → local SQLite lookup → open the stock adjustment sheet. Identical for camera
+ * scans, typed SKUs and simulated scans; no network is involved at any point.
  */
 export function useScanFlow() {
   const [result, setResult] = useState<ScanResult | null>(null);
-  const last = useRef<{ code: string; at: number } | null>(null);
+  const last = useRef<LastScan | null>(null);
 
-  const submitCode = useCallback((raw: string): ScanResult | null => {
-    const code = raw.trim();
-    if (!code) return null;
-    const now = Date.now();
-    if (last.current && last.current.code === code && now - last.current.at < DUPLICATE_WINDOW_MS) return null;
-    last.current = { code, at: now };
-
+  const lookup = useCallback((code: string): ScanResult => {
     const item = inventoryActions.findByCode(code);
     const next: ScanResult = item ? { kind: 'found', item, code } : { kind: 'not-found', code };
     setResult(next);
@@ -30,16 +25,37 @@ export function useScanFlow() {
     return next;
   }, []);
 
+  /**
+   * Camera callback: debounced. While `paused` (sheet open, result showing) sightings still
+   * refresh the debounce window, so a barcode left in front of the camera does not reopen
+   * the sheet the moment it closes.
+   */
+  const onCameraCode = useCallback(
+    (raw: string, paused = false): ScanResult | null => {
+      const code = raw.trim();
+      if (!code) return null;
+      const decision = debounceScan(last.current, code, Date.now(), DUPLICATE_SCAN_WINDOW_MS);
+      last.current = decision.last;
+      return decision.accept && !paused ? lookup(code) : null;
+    },
+    [lookup],
+  );
+
+  /** Typed SKU / barcode: always looked up (an explicit user action). */
+  const submitCode = useCallback((raw: string): ScanResult | null => {
+    const code = raw.trim();
+    return code ? lookup(code) : null;
+  }, [lookup]);
+
   const simulateScan = useCallback((): ScanResult | null => {
     const code = inventoryActions.sampleScannableCode();
-    last.current = null;
-    return code ? submitCode(code) : null;
-  }, [submitCode]);
+    return code ? lookup(code) : null;
+  }, [lookup]);
 
   const clear = useCallback(() => {
     setResult(null);
     last.current = null;
   }, []);
 
-  return { result, submitCode, simulateScan, clear };
+  return { result, onCameraCode, submitCode, simulateScan, clear };
 }

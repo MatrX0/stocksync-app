@@ -1,6 +1,7 @@
 import type { StockMovement } from '@stocksync/shared';
 import { describe, expect, it } from 'vitest';
 import { formatDelta, formatRelative } from './format';
+import { debounceScan, type LastScan } from './scan-debounce';
 import { outflowVelocity, previewAdjustment, stockGauge, stockStatus } from './stock';
 
 const DAY = 86_400_000;
@@ -48,6 +49,20 @@ describe('stock domain', () => {
     expect(v.daily.reduce((a, b) => a + b, 0)).toBe(14);
     expect(v.daysOfCover).toBeCloseTo(10.5);
     expect(outflowVelocity({ id: 'b', current_stock: 3 }, [], NOW).daysOfCover).toBeNull();
+  });
+
+  it('debounces a barcode held in view, accepting it again only after 1.5 s out of view', () => {
+    let last: LastScan | null = null;
+    const scan = (code: string, at: number) => {
+      const decision = debounceScan(last, code, at, 1500);
+      last = decision.last;
+      return decision.accept;
+    };
+    expect(scan('A', 0)).toBe(true);
+    expect(scan('A', 400)).toBe(false); // still in view
+    expect(scan('A', 1800)).toBe(false); // continuously seen: window extends
+    expect(scan('B', 1900)).toBe(true); // a different code is immediate
+    expect(scan('B', 3500)).toBe(true); // 1.6 s without a sighting
   });
 
   it('formats deltas with a true minus sign and relative times', () => {

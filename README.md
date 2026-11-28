@@ -98,9 +98,36 @@ pnpm --filter api dev
 pnpm --filter mobile start
 ```
 
-**No Firebase project yet?** Tap **Continue as Demo Staff** on the sign-in screen. The app opens with 15 sample warehouse items, a 7-day movement history and a pre-filled sync queue (including two failed entries), all stored locally. Use **Settings → Simulate offline mode** to watch changes queue up and sync when you switch it back.
+On a phone, `EXPO_PUBLIC_API_URL` must use your computer's LAN IP (e.g. `http://192.168.1.20:4000/api/v1`), not `localhost`.
 
-> UI phase: screens read data only through `apps/mobile/src/hooks/`, which are currently backed by an in-memory mock (`src/mocks/`). The Phase 1 SQLite layer (`src/db/`) stays migrated and tested, and replaces the mock behind the same hooks.
+**No Firebase project yet?** Tap **Continue as Demo Staff** on the sign-in screen. On an empty device this loads a sample warehouse into the local SQLite database. Demo sessions never talk to the API: every scan and stock change is a real local write, and the outbox simply stays on the device.
+
+**Signed in with a real account**, the SyncEngine pushes the outbox and pulls server changes automatically: on launch, on reconnect, when the app returns to the foreground, a few seconds after each local change, and from **Sync queue → Sync now**. Transient failures retry after 2 → 4 → 8 → 16 s; after 5 failed attempts an entry is marked FAILED with its error.
+
+### 4. Local Firebase emulators (no cloud project needed)
+```bash
+# Terminal 1 — Firestore + Auth emulators (needs Java 21 and firebase-tools)
+pnpm --filter api dev:emulator
+
+# Terminal 2 — API against the emulators
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 \
+FIREBASE_PROJECT_ID=demo-stocksync-test pnpm --filter api dev
+```
+
+### 5. Tests
+```bash
+pnpm -r typecheck
+pnpm -r test                          # all unit/integration tests (API uses an in-memory Firestore stand-in)
+pnpm --filter api test:emulator       # the same API suite against the real Firestore emulator
+
+# End-to-end: two simulated devices ↔ real API ↔ emulators (stack from step 4 on PORT=4100)
+STOCKSYNC_E2E_API_URL=http://127.0.0.1:4100/api/v1 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 \
+pnpm --filter mobile exec vitest run src/sync/e2e.test.ts
+```
+
+> Windows: `firebase emulators:exec` can leave the Java emulator running after it exits ("port taken" on the next run). Stop the leftover `java` process listening on 8080/9099.
+
+Firestore Security Rules (`firestore.rules`) deny all client access: only the API (Admin SDK) reads and writes Firestore.
 
 ---
 

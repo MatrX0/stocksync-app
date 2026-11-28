@@ -1,3 +1,3 @@
-import { SyncScreen } from '@/features/sync-center/sync-screen';
+import { SyncQueueScreen } from '@/features/sync-status/sync-queue-screen';
 
-export default SyncScreen;
+export default SyncQueueScreen;

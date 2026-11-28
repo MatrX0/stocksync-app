@@ -6,13 +6,13 @@ import {
   Card,
   EmptyState,
   MiniBars,
-  NetworkSyncBanner,
   ScreenHeader,
   Skeleton,
   Text,
   type TextTone,
 } from '@/components/ui';
 import { formatCount, formatDaysOfCover, formatRate } from '@/domain/format';
+import { NetworkSyncBanner } from '@/features/sync-status/network-status-banner';
 import { STOCK_STATUS_LABEL, STOCK_STATUS_TONE } from '@/domain/stock';
 import { stockAdjustmentActions, useInsights, type CriticalItem } from '@/hooks';
 import { createStyles } from '@/theme';

@@ -1,13 +1,14 @@
 import type { MovementReason, StockMovement } from '@stocksync/shared';
 import { useMemo } from 'react';
 import { create } from 'zustand';
+import { MAX_ABS_DELTA, movementRepository, NegativeStockError } from '@/db';
 import { previewAdjustment, suggestedReason, type AdjustmentPreview } from '@/domain/stock';
 import { getSessionUser } from '@/features/auth/auth-store';
-import { mockBackend } from '@/mocks';
+import { getDeviceId } from '@/lib/device-id';
+import { notifyLocalChange } from '@/sync';
 import { useInventoryItem, useItemMovements, type InventoryItem } from './use-inventory';
 
-/** Largest single adjustment accepted from the custom input. */
-export const MAX_ABS_DELTA = 99_999;
+export { MAX_ABS_DELTA };
 
 export const QUICK_DELTAS = [-10, -5, -1, 1, 5, 10] as const;
 
@@ -17,9 +18,17 @@ interface AdjustmentDraft {
   reason: MovementReason;
   /** Once the user picks a reason, stop auto-suggesting one from the delta sign. */
   reasonTouched: boolean;
+  /** Soft rule: negative stock is allowed only after the user flips this toggle. */
+  allowNegative: boolean;
 }
 
-const EMPTY: AdjustmentDraft = { itemId: null, delta: 0, reason: 'SALE', reasonTouched: false };
+const EMPTY: AdjustmentDraft = {
+  itemId: null,
+  delta: 0,
+  reason: 'SALE',
+  reasonTouched: false,
+  allowNegative: false,
+};
 
 const useDraft = create<AdjustmentDraft>(() => EMPTY);
 
@@ -33,11 +42,18 @@ function applyDelta(delta: number): Partial<AdjustmentDraft> {
 
 /** Stable sheet commands; safe to call from list rows without subscribing to state. */
 export const stockAdjustmentActions = {
-  open: (itemId: string) => useDraft.setState({ ...EMPTY, itemId }),
+  open: (itemId: string, preset?: { reason?: MovementReason }) =>
+    useDraft.setState({
+      ...EMPTY,
+      itemId,
+      reason: preset?.reason ?? EMPTY.reason,
+      reasonTouched: preset?.reason !== undefined,
+    }),
   close: () => useDraft.setState(EMPTY),
   nudge: (amount: number) => useDraft.setState(applyDelta(useDraft.getState().delta + amount)),
   setDelta: (delta: number) => useDraft.setState(applyDelta(delta)),
   setReason: (reason: MovementReason) => useDraft.setState({ reason, reasonTouched: true }),
+  setAllowNegative: (allowNegative: boolean) => useDraft.setState({ allowNegative }),
 };
 
 /** Cheap subscription: is the adjustment sheet open? (pauses the scanner) */
@@ -45,28 +61,25 @@ export function useIsAdjustingStock(): boolean {
   return useDraft((s) => s.itemId !== null);
 }
 
-export interface CommitResult {
-  movement: StockMovement;
-  item: InventoryItem;
-}
+export type CommitOutcome =
+  | { ok: true; movement: StockMovement; item: InventoryItem; newStock: number }
+  | { ok: false; message: string };
 
 export interface UseStockAdjustmentResult {
   isOpen: boolean;
   item: InventoryItem | undefined;
   delta: number;
   reason: MovementReason;
+  allowNegative: boolean;
   preview: AdjustmentPreview | null;
   recentMovements: StockMovement[];
+  /** True when the result would be negative and the user has not confirmed it yet. */
+  needsNegativeConfirmation: boolean;
   canCommit: boolean;
-  /** Records the movement (local ledger + outbox) and closes the sheet. */
-  commit: () => CommitResult | null;
+  /** Records the movement through the ledger transaction and closes the sheet on success. */
+  commit: () => CommitOutcome;
 }
 
-/**
- * Delta Ledger UX state for the stock adjustment sheet.
- * Phase 2: `commit` calls a repository that, in ONE SQLite transaction, inserts the
- * stock_movements row, updates items.current_stock and enqueues MOVEMENT/CREATE.
- */
 export function useStockAdjustment(): UseStockAdjustmentResult {
   const draft = useDraft();
   const item = useInventoryItem(draft.itemId);
@@ -74,26 +87,42 @@ export function useStockAdjustment(): UseStockAdjustmentResult {
 
   return useMemo(() => {
     const preview = item ? previewAdjustment(item, draft.delta, draft.reason) : null;
-    const canCommit = !!item && draft.delta !== 0 && !preview?.reasonConflict;
+    const needsNegativeConfirmation = !!preview?.goesNegative && !draft.allowNegative;
+    const canCommit = !!item && draft.delta !== 0 && !preview?.reasonConflict && !needsNegativeConfirmation;
+
+    const commit = (): CommitOutcome => {
+      if (!item || !canCommit) return { ok: false, message: 'Choose an amount first.' };
+      try {
+        const result = movementRepository.record({
+          itemId: item.id,
+          delta: draft.delta,
+          reason: draft.reason,
+          userId: getSessionUser()?.uid ?? 'unknown',
+          deviceId: getDeviceId(),
+          allowNegative: draft.allowNegative,
+        });
+        stockAdjustmentActions.close();
+        notifyLocalChange();
+        return { ok: true, movement: result.movement, item, newStock: result.item.current_stock };
+      } catch (error) {
+        if (error instanceof NegativeStockError) {
+          return { ok: false, message: 'Stock changed meanwhile and would go below zero. Confirm to record anyway.' };
+        }
+        return { ok: false, message: error instanceof Error ? error.message : 'The change could not be recorded.' };
+      }
+    };
+
     return {
       isOpen: draft.itemId !== null,
       item,
       delta: draft.delta,
       reason: draft.reason,
+      allowNegative: draft.allowNegative,
       preview,
       recentMovements,
+      needsNegativeConfirmation,
       canCommit,
-      commit: () => {
-        if (!item || !canCommit) return null;
-        const movement = mockBackend.actions.adjustStock({
-          itemId: item.id,
-          delta: draft.delta,
-          reason: draft.reason,
-          userId: getSessionUser()?.uid ?? 'unknown',
-        });
-        stockAdjustmentActions.close();
-        return { movement, item };
-      },
+      commit,
     };
   }, [draft, item, recentMovements]);
 }

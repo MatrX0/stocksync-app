@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ItemInputSchema } from './item';
-import { SyncPushRequestSchema, toSyncOperation, type SyncQueueEntry } from './sync';
+import { SyncPullQuerySchema, SyncPushRequestSchema, toSyncOperation, type SyncQueueEntry } from './sync';
 
 const ITEM_ID = '3b241101-e2bb-4255-8caf-4136c566a962';
 const QUEUE_ID = '9c858901-8a57-4791-81fe-4c455b099bc9';
@@ -84,6 +84,20 @@ describe('SyncPushRequestSchema', () => {
       ],
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe('SyncPullQuerySchema', () => {
+  it('accepts epoch ms, ISO-8601 or nothing, normalized to epoch ms', () => {
+    expect(SyncPullQuerySchema.parse({ since: '1764280000000' }).since).toBe(1764280000000);
+    expect(SyncPullQuerySchema.parse({ since: '2025-11-27T21:46:40.000Z' }).since).toBe(1764280000000);
+    expect(SyncPullQuerySchema.parse({})).toEqual({ since: 0, limit: 500 });
+  });
+
+  it('rejects garbage cursors and out-of-range limits', () => {
+    expect(SyncPullQuerySchema.safeParse({ since: 'yesterday' }).success).toBe(false);
+    expect(SyncPullQuerySchema.safeParse({ since: '-5' }).success).toBe(false);
+    expect(SyncPullQuerySchema.safeParse({ limit: '5000' }).success).toBe(false);
   });
 });
 

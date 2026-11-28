@@ -2,12 +2,14 @@ import type { SyncStatus } from '@stocksync/shared';
 import { FlashList, type ListRenderItem } from '@shopify/flash-list';
 import { useMemo } from 'react';
 import { View } from 'react-native';
-import { Badge, Button, EmptyState, NetworkSyncBanner, ScreenHeader, SkeletonList, Text } from '@/components/ui';
+import { Badge, Button, EmptyState, Icon, ScreenHeader, SkeletonList, Text, type IconName } from '@/components/ui';
+import type { SyncEngineStatus } from '@/sync';
 import { formatRelative, plural } from '@/domain/format';
 import { syncActions, useNetworkStatus, useSyncQueue, type SyncQueueRow } from '@/hooks';
 import { haptics } from '@/lib/haptics';
 import { useNow } from '@/lib/use-now';
 import { createStyles, type Tone } from '@/theme';
+import { NetworkSyncBanner } from './network-status-banner';
 import { SyncRow } from './sync-row';
 
 type ListRow = { type: 'header'; status: SyncStatus; count: number } | { type: 'entry'; row: SyncQueueRow };
@@ -17,6 +19,34 @@ const GROUP_COPY: Record<SyncStatus, { title: string; hint: string; tone: Tone }
   IN_PROGRESS: { title: 'Sending', hint: 'On its way to the server.', tone: 'info' },
   PENDING: { title: 'Waiting to sync', hint: 'Saved on this device, sent in order.', tone: 'pending' },
 };
+
+const NOTE_ICON: Record<SyncEngineStatus, IconName> = {
+  idle: 'check-circle',
+  syncing: 'refresh-cw',
+  'waiting-retry': 'clock',
+  offline: 'wifi-off',
+  disabled: 'smartphone',
+  'needs-sign-in': 'log-in',
+};
+
+function engineNote(args: {
+  engineStatus: SyncEngineStatus;
+  isOnline: boolean;
+  lastError: string | null;
+  nextRetryAt: number | null;
+  now: number;
+}): string {
+  const { engineStatus, isOnline, lastError, nextRetryAt, now } = args;
+  if (engineStatus === 'disabled') return 'Demo mode: changes stay on this device and are never sent to a server.';
+  if (engineStatus === 'needs-sign-in') return lastError ?? 'Sign in again to resume syncing.';
+  if (!isOnline) return 'Offline. Everything here is stored safely on this device.';
+  if (engineStatus === 'waiting-retry' && nextRetryAt) {
+    const seconds = Math.max(1, Math.round((nextRetryAt - now) / 1000));
+    return `${lastError ?? 'Sync failed.'} Retrying automatically in ${seconds} s.`;
+  }
+  if (lastError) return lastError;
+  return 'Changes sync automatically when you reconnect, open the app, or tap Sync now.';
+}
 
 function GroupHeader({ status, count }: { status: SyncStatus; count: number }) {
   const styles = useStyles();
@@ -40,11 +70,12 @@ const renderItem: ListRenderItem<ListRow> = ({ item }) =>
 const keyExtractor = (row: ListRow) => (row.type === 'header' ? `header-${row.status}` : row.row.entry.id);
 const getItemType = (row: ListRow) => row.type;
 
-export function SyncScreen() {
+export function SyncQueueScreen() {
   const styles = useStyles();
-  const now = useNow();
   const { isOnline } = useNetworkStatus();
-  const { isLoading, groups, counts, isSyncing, lastSyncedAt } = useSyncQueue();
+  const { isLoading, groups, counts, isSyncing, lastSyncedAt, engineStatus, lastError, nextRetryAt } = useSyncQueue();
+  // Tick every second only while a retry countdown is on screen.
+  const now = useNow(engineStatus === 'waiting-retry' ? 1_000 : 30_000);
 
   const rows = useMemo<ListRow[]>(
     () =>
@@ -60,19 +91,13 @@ export function SyncScreen() {
   );
 
   const total = counts.pending + counts.inProgress + counts.failed;
-  const meta = lastSyncedAt ? `Last synced ${formatRelative(lastSyncedAt, now)}` : 'Not synced yet';
-
-  const syncAll = async () => {
-    const result = await syncActions.syncAll();
-    if (result.status === 'done') {
-      if (result.failed > 0) haptics.warning();
-      else haptics.success();
-    }
-  };
+  const meta = lastSyncedAt
+    ? `Last synced ${formatRelative(lastSyncedAt, now)}`
+    : `${plural(total, 'change')} in the local outbox`;
 
   return (
     <View style={styles.root}>
-      <ScreenHeader title="Sync" meta={meta}>
+      <ScreenHeader title="Sync queue" meta={meta}>
         <NetworkSyncBanner />
       </ScreenHeader>
 
@@ -89,42 +114,48 @@ export function SyncScreen() {
           ListEmptyComponent={
             <EmptyState
               icon="check-circle"
-              title="Everything is synced"
-              body="Stock changes and item edits wait here until the server confirms them."
+              title="Outbox is empty"
+              body="Stock changes and item edits wait here, in order, until the server confirms them."
             />
           }
         />
       )}
 
-      {total > 0 ? (
-        // The tab bar below already handles the bottom safe area.
-        <View style={styles.footer}>
-          {counts.failed > 0 && isOnline ? (
-            <Button
-              title={`Retry ${plural(counts.failed, 'failed change')}`}
-              variant="secondary"
-              icon="rotate-ccw"
-              onPress={syncActions.retryAllFailed}
-            />
-          ) : null}
+      {/* The tab bar below already handles the bottom safe area. */}
+      <View style={styles.footer}>
+        {counts.failed > 0 && engineStatus !== 'disabled' ? (
           <Button
-            title={
-              !isOnline
-                ? 'Offline. Sync resumes when you reconnect'
-                : isSyncing
-                  ? 'Syncing'
-                  : counts.pending > 0
-                    ? `Sync all now (${counts.pending})`
-                    : 'Nothing waiting to sync'
-            }
-            icon={isOnline ? 'upload-cloud' : 'cloud-off'}
+            title={`Retry ${plural(counts.failed, 'failed change')}`}
+            variant="secondary"
+            icon="rotate-ccw"
+            onPress={() => {
+              syncActions.retryAllFailed();
+              haptics.success();
+            }}
+          />
+        ) : null}
+        {engineStatus === 'disabled' ? null : (
+          <Button
+            title={isSyncing ? 'Syncing' : isOnline ? 'Sync now' : 'Offline. Sync resumes when you reconnect'}
+            icon={isOnline ? 'refresh-cw' : 'cloud-off'}
             size="lg"
             loading={isSyncing}
-            disabled={!isOnline || counts.pending === 0}
-            onPress={() => void syncAll()}
+            disabled={!isOnline || engineStatus === 'needs-sign-in'}
+            onPress={() =>
+              void syncActions.syncNow().then((report) => {
+                if (report.outcome === 'synced' && report.rejected === 0) haptics.success();
+                else if (report.outcome !== 'offline') haptics.warning();
+              })
+            }
           />
+        )}
+        <View style={styles.note}>
+          <Icon name={NOTE_ICON[engineStatus]} size={16} color={lastError ? 'pending' : 'textMuted'} />
+          <Text variant="caption" tone={lastError ? 'pending' : 'muted'} style={styles.noteText}>
+            {engineNote({ engineStatus, isOnline, lastError, nextRetryAt, now })}
+          </Text>
         </View>
-      ) : null}
+      </View>
     </View>
   );
 }
@@ -148,4 +179,6 @@ const useStyles = createStyles((t) => ({
     borderTopColor: t.colors.border,
     backgroundColor: t.colors.surface,
   },
+  note: { flexDirection: 'row', alignItems: 'center', gap: t.spacing.sm, minHeight: 36 },
+  noteText: { flex: 1 },
 }));

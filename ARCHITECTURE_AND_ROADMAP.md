@@ -103,8 +103,9 @@ Veri bütünlüğünü ve çevrimdışı çakışma çözümünü sağlamak içi
   ├── current_stock (number)
   ├── min_stock_threshold (number)
   ├── version (number)
-  ├── updated_at (Timestamp)
-  └── deleted_at (Timestamp | null)
+  ├── updated_at (Timestamp)            ← istemci saati, LWW anahtarı
+  ├── deleted_at (Timestamp | null)
+  └── server_updated_at (Timestamp)     ← sunucu saati, pull imleci (Faz 3)
 
 /stock_movements/{movementId}
   ├── item_id (string)
@@ -127,6 +128,42 @@ Faz 1 uygulaması sırasında netleştirilen şema ve sözleşme kararları (kay
 - **MOVEMENT payload'ı** yalnızca `id, item_id, delta, reason, created_at` taşır; `user_id` sunucuda doğrulanmış JWT'den, `device_id` istek seviyesinden alınır. `MOVEMENT` için tek geçerli aksiyon `CREATE`'tir; `delta` sıfır olamaz.
 - **`ITEM` + `DELETE`** işlemi `deleted_at` dolu payload ile gönderilir (ve yalnızca `DELETE` işlemleri dolu `deleted_at` taşır).
 - **Push sonuç durumları:** `APPLIED`, `ALREADY_APPLIED` (idempotency), `STALE` (LWW'de sunucu kaydı daha yeni), `REJECTED` (4xx; otomatik tekrar denenmez). Tek push isteği en fazla 100 işlem içerir.
+
+### 2.4. Uygulama Notları (Faz 2 — 2026-11-28)
+
+Şema değişmedi (migration yok); aşağıdakiler davranış kurallarıdır (kaynak: `apps/mobile/src/db/repositories/movements.ts`, `sync-queue.ts`):
+
+- **Stok hareketi tek transaction'dır:** `stock_movements` INSERT → `items.current_stock = current_stock + delta` (SQL'de artırım, mutlak değer yazılmaz) → `sync_queue` `MOVEMENT/CREATE` (`PENDING`). Herhangi bir adım hata verirse üçü birden geri alınır. `movement.id` (UUIDv4) sunucuda idempotency anahtarıdır.
+- **Stok hareketleri metaveri değildir:** `items.version` ve `items.updated_at` (LWW alanları) stok değişiminde artmaz.
+- **Negatif stok yumuşak kuraldır:** Sonuç sıfırın altına düşecekse kayıt varsayılan olarak reddedilir (`NegativeStockError`); kullanıcı arayüzdeki "yine de kaydet" anahtarını açarsa (`allowNegative: true`) kaydedilir ve sonradan `AUDIT` sayımıyla düzeltilmesi beklenir (ADR-002). Tek hareket en fazla ±99.999 birim olabilir.
+- **Kuyruktan atma (Discard):** Sunucunun hiç onaylamadığı (`synced_at IS NULL`) bir `MOVEMENT` atılırsa, tek transaction içinde hareket satırı silinir ve deltası `current_stock` üzerinden geri alınır. Bu hareket kayıt defterine (sunucu) hiç girmediği için defterin değişmezliği bozulmaz. Onaylanmış hareketlere dokunulmaz; `IN_PROGRESS` kayıtlar atılamaz. `ITEM` kayıtları atıldığında yalnızca kuyruk satırı silinir.
+- **Barkod araması** yalnızca yerel SQLite'tır: tam barkod eşleşmesi (indeksli) veya büyük/küçük harf duyarsız SKU. Aynı kod görüş alanında kaldıkça 1,5 sn'lik debounce penceresi yenilenir; kod ancak 1,5 sn görünmezse tekrar kabul edilir.
+- **Cihaz kimliği:** Kurulum başına bir kez üretilen UUIDv4 (`AsyncStorage`), her harekette `device_id` olarak yazılır.
+
+### 2.5. Uygulama Notları (Faz 3 — 2026-11-28)
+
+Kaynak: `apps/api/src/services/sync-service.ts`, `apps/mobile/src/sync/`, `packages/shared/src/sync.ts`.
+
+**Şema / sözleşme değişiklikleri**
+- **Firestore `items.server_updated_at`:** Her yazmada (metaveri *veya* stok) sunucu saatiyle güncellenir ve pull imleci olarak kullanılır. Böylece başka cihazların stok hareketleri de pull ile gelir; `updated_at` yalnızca istemci LWW anahtarı olarak kalır.
+- **Mobil SQLite `sync_state (key, value)` tablosu** (migration `0001_sync_state`): `pull_cursor` ve `last_synced_at`. İmleç, çekilen verilerle **aynı transaction'da** yazılır; çökme imleci verinin önüne geçiremez.
+- **Push yanıtı:** `results` (işlenen her işlem, istek sırasıyla) + `synced_ids` (kuyruktan silinecekler: `APPLIED`, `ALREADY_APPLIED`, `STALE`) + `failed_items` (`REJECTED`, sebebiyle). JSON alan adları snake_case'tir.
+- **Pull:** `since` epoch ms **veya** ISO-8601 kabul eder (epoch ms'e çevrilir), aralık dahilidir (`>=`), `limit` (varsayılan 500, en fazla 1000), yanıt `cursor` + `has_more` içerir. İstemciler idempotent upsert yapar ve imleçten 10 sn geriden okur (saat kayması / geç commit payı).
+- **Yeni uç nokta:** `GET /api/v1/me` → doğrulanmış `uid` ve `role`.
+
+**Sunucu kuralları**
+- Her işlem ayrı bir Firestore Transaction'dır; işlemler FIFO sırasıyla uygulanır. Geçersiz bir işlem tek başına `REJECTED` olur, diğerleri uygulanır. Geçici (altyapı) hatasında toplu işlem durur; işlenmeyenler yanıtta yer almaz ve cihazda `PENDING` kalır (nedensel sıra korunur). Hiçbiri işlenemediyse `500`.
+- **MOVEMENT:** `stock_movements/{id}` varsa `ALREADY_APPLIED` (stoka dokunulmaz); aynı id farklı içerikle gelirse `REJECTED`. Yoksa hareket oluşturulur ve `current_stock += delta` aynı transaction'da uygulanır. Sunucuda bilinmeyen ürüne hareket `REJECTED`. `user_id` her zaman doğrulanmış token'dan alınır.
+- **ITEM:** `updated_at` ile LWW (eşitlikte `version`); aynı sürümün tekrarı `ALREADY_APPLIED`, eskisi `STALE`. **Silmeler kesindir:** silme her zaman uygulanır ve silinmiş ürün sonraki düzenlemelerle geri gelmez. `current_stock` asla istemciden alınmaz (yeni ürün 0 ile başlar).
+- **Roller:** `role` Custom Claim'i (`admin` / `staff`); eksik veya bilinmeyen değer `staff` sayılır. `requireRole()` hazırdır, henüz hiçbir uç noktada zorunlu değildir.
+- **Firestore Security Rules:** tüm istemci erişimi reddedilir (`firestore.rules`); tek yazıcı Admin SDK'dır.
+
+**Mobil SyncEngine**
+- Tetikleyiciler: açılış, NetInfo ile yeniden bağlanma (simüle çevrimdışından çıkış dahil), uygulamanın ön plana gelmesi, "Sync now" ve yerel değişiklik sonrası 2 sn debounce. Tek uçuş (single-flight): eşzamanlı tetikler birleşir.
+- Ağ/5xx hatası: kayıtlar `PENDING`'e döner, deneme sayılır; bekleme 2 → 4 → 8 → 16 sn. 5. başarısız denemede kayıt `FAILED` olur. 4xx/`REJECTED`: hemen `FAILED`, otomatik tekrar yok. 401: token bir kez yenilenir; yine 401 ise kayıtlar sayılmadan bekletilir ve yeniden giriş istenir.
+- Açılışta `IN_PROGRESS` kalmış kayıtlar `PENDING`'e alınır (sunucu idempotent olduğu için güvenli).
+- **Pull uzlaştırma:** yerel `current_stock` = sunucu stoğu + bu cihazın henüz onaylanmamış deltaları. Yanıtı kaybolmuş ama sunucuda uygulanmış hareketler önce "senkronize" işaretlenir (çift sayım olmaz). Metaveride yerel LWW; aynı SKU çakışması olan sunucu kaydı atlanır ve raporlanır.
+- **Demo oturumu senkronize olmaz** (API'ye erişimi yoktur); örnek veri yükleme yalnızca demo oturumunda mümkündür.
 
 ---
 
@@ -230,17 +267,18 @@ stocksync-monorepo/
 - **Kabul Kriteri:** Uçak modunda uygulama açıldığında ürünler listelenebilmeli ve yeni ürün eklenebilmelidir.
 
 ### Hafta 2: Barkod Tarama ve Stok Defteri (Outbox)
-- [ ] `expo-camera` ile hızlı barkod/QR okuma ekranının geliştirilmesi.
-- [ ] Barkod okutulduğunda ilgili ürünü yerel SQLite üzerinden anında bulma ve stok giriş/çıkış (+ / -) modalının açılması.
-- [ ] Her stok hareketinde tek bir SQLite transaction içinde hem `items.current_stock` güncellemesi hem `stock_movements` eklemesi hem de `sync_queue` kaydı oluşturulması.
-- [ ] Arayüzde bekleyen senkronizasyon sayısını gösteren durum rozetinin (badge) eklenmesi.
+- [x] `expo-camera` ile hızlı barkod/QR okuma ekranının geliştirilmesi.
+- [x] Barkod okutulduğunda ilgili ürünü yerel SQLite üzerinden anında bulma ve stok giriş/çıkış (+ / -) modalının açılması.
+- [x] Her stok hareketinde tek bir SQLite transaction içinde hem `items.current_stock` güncellemesi hem `stock_movements` eklemesi hem de `sync_queue` kaydı oluşturulması.
+- [x] Arayüzde bekleyen senkronizasyon sayısını gösteren durum rozetinin (badge) eklenmesi. *(NetInfo tabanlı durum bandı + Sync Queue ekranı.)*
 - **Kabul Kriteri:** Barkod okutup stok düşüldüğünde yerel stok anında güncellenmeli ve `sync_queue` tablosunda `PENDING` kaydı görünmelidir.
 
 ### Hafta 3: Node.js Sync Engine ve Bulut Entegrasyonu
-- [ ] Node.js API projesinin kurulması ve Firebase Admin SDK JWT doğrulama katmanının yazılması.
-- [ ] `POST /api/v1/sync/push` uç noktasının Firestore Transaction ve Idempotency korumasıyla yazılması.
-- [ ] `GET /api/v1/sync/pull` uç noktasının zaman damgası (`since`) bazlı delta çekecek şekilde yazılması.
-- [ ] Mobil tarafta `NetInfo` dinleyicisinin ve Exponential Backoff mekanizmasının entegre edilmesi.
+- [x] Node.js API projesinin kurulması ve Firebase Admin SDK JWT doğrulama katmanının yazılması.
+- [x] `POST /api/v1/sync/push` uç noktasının Firestore Transaction ve Idempotency korumasıyla yazılması.
+- [x] `GET /api/v1/sync/pull` uç noktasının zaman damgası (`since`) bazlı delta çekecek şekilde yazılması.
+- [x] Mobil tarafta `NetInfo` dinleyicisinin ve Exponential Backoff mekanizmasının entegre edilmesi.
+- *Not: `GET /api/v1/audit/:itemId` ve `POST /api/v1/items/upload-url` da bu fazda eklendi. Kabul kriteri Firestore + Auth emülatörleriyle uçtan uca test edildi (`apps/mobile/src/sync/e2e.test.ts`); gerçek bir Firebase projesinde ve cihazda henüz denenmedi.*
 - **Kabul Kriteri:** Cihaz uçak modundan çıktığında bekleyen işlemler otomatik olarak Firestore'a aktarılmalı ve ikinci bir cihaza `pull` ile yansımalıdır.
 
 ### Hafta 4: Dayanıklılık, Test ve Portfolyo Sunumu

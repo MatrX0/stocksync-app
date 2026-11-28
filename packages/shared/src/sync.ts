@@ -101,25 +101,77 @@ export const SyncOperationResultSchema = z.object({
 });
 export type SyncOperationResult = z.infer<typeof SyncOperationResultSchema>;
 
+export const SyncFailedItemSchema = z.object({
+  queue_id: UuidSchema,
+  reason: z.string(),
+});
+export type SyncFailedItem = z.infer<typeof SyncFailedItemSchema>;
+
+/**
+ * Per-operation results so one bad entry never blocks the valid ones.
+ *
+ * - `results` has one entry per operation the server *processed*, in request order.
+ * - `synced_ids` — queue ids the client can drop from its outbox (APPLIED, ALREADY_APPLIED, STALE).
+ * - `failed_items` — permanently rejected operations (REJECTED) with the reason.
+ *
+ * If the server hits a transient error mid-batch it stops (to keep FIFO order) and omits
+ * the remaining operations from `results`; the client keeps them PENDING and retries.
+ */
 export const SyncPushResponseSchema = z.object({
   server_time: EpochMsSchema,
   results: z.array(SyncOperationResultSchema),
+  synced_ids: z.array(UuidSchema),
+  failed_items: z.array(SyncFailedItemSchema),
 });
 export type SyncPushResponse = z.infer<typeof SyncPushResponseSchema>;
 
 // ---------------------------------------------------------------------------
-// GET /api/v1/sync/pull?since={epochMs}
+// GET /api/v1/sync/pull?since={epochMs | ISO-8601}
 // ---------------------------------------------------------------------------
 
+export const SYNC_PULL_DEFAULT_LIMIT = 500;
+export const SYNC_PULL_MAX_LIMIT = 1000;
+
+/**
+ * Pull cursor. JSON and SQLite use epoch ms (CLAUDE.md §6); an ISO-8601 timestamp is
+ * also accepted at the query-string boundary and normalized to epoch ms. Omitted = 0
+ * (full pull for a new device).
+ */
+export const SyncCursorSchema = z
+  .union([z.string(), z.number()])
+  .optional()
+  .transform((value, ctx): number => {
+    if (value === undefined || value === '') return 0;
+    if (typeof value === 'number' || /^\d+$/.test(value)) {
+      const ms = Number(value);
+      if (Number.isSafeInteger(ms) && ms >= 0) return ms;
+    } else {
+      const ms = Date.parse(value);
+      if (!Number.isNaN(ms) && /^\d{4}-\d{2}-\d{2}T/.test(value)) return ms;
+    }
+    ctx.addIssue({ code: 'custom', message: 'since must be epoch milliseconds or an ISO-8601 timestamp' });
+    return z.NEVER;
+  });
+
 export const SyncPullQuerySchema = z.object({
-  since: z.coerce.number().int().nonnegative(),
+  since: SyncCursorSchema,
+  limit: z.coerce.number().int().min(1).max(SYNC_PULL_MAX_LIMIT).default(SYNC_PULL_DEFAULT_LIMIT),
 });
 export type SyncPullQuery = z.infer<typeof SyncPullQuerySchema>;
 
-/** Everything modified after `since`, including soft-deleted items (`deleted_at` set). */
+/**
+ * Server changes at or after `since` (soft-deleted items included, `deleted_at` set).
+ * Items carry the authoritative server `current_stock`.
+ *
+ * `cursor` is the value to send as `since` next time (server clock, never the device's).
+ * The range is inclusive, so a page boundary never skips records that share a timestamp;
+ * clients must upsert idempotently. `has_more` = call again immediately with `cursor`.
+ */
 export const SyncPullResponseSchema = z.object({
   server_time: EpochMsSchema,
   items: z.array(ItemSchema),
   movements: z.array(StockMovementSchema),
+  cursor: EpochMsSchema,
+  has_more: z.boolean(),
 });
 export type SyncPullResponse = z.infer<typeof SyncPullResponseSchema>;

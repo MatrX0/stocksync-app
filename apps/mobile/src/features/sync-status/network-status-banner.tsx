@@ -13,9 +13,9 @@ import Animated, {
 import { formatRelative, plural } from '@/domain/format';
 import { useNetworkStatus, useSyncCounts } from '@/hooks';
 import { useNow } from '@/lib/use-now';
+import { Icon, Text, type IconName, type TextTone } from '@/components/ui';
+import type { SyncEngineStatus } from '@/sync';
 import { createStyles, toneColors, useTheme, type Tone } from '@/theme';
-import { Icon, type IconName } from './icon';
-import { Text, type TextTone } from './text';
 
 interface BannerState {
   pill: string;
@@ -28,16 +28,43 @@ interface BannerState {
 
 function describe(
   isOnline: boolean,
-  counts: { pending: number; inProgress: number; failed: number; isSyncing: boolean; lastSyncedAt: number | null },
+  counts: {
+    pending: number;
+    inProgress: number;
+    failed: number;
+    isSyncing: boolean;
+    lastSyncedAt: number | null;
+    engineStatus: SyncEngineStatus;
+  },
   now: number,
 ): BannerState {
   const waiting = counts.pending + counts.inProgress;
+  if (counts.engineStatus === 'disabled') {
+    return {
+      pill: 'Local only',
+      pillTone: 'neutral',
+      pillIcon: 'smartphone',
+      message: waiting > 0 ? `Demo mode: ${plural(waiting, 'change')} kept on this device` : 'Demo mode: nothing is sent',
+      messageTone: 'muted',
+      pulsing: false,
+    };
+  }
+  if (counts.engineStatus === 'needs-sign-in') {
+    return {
+      pill: 'Signed out',
+      pillTone: 'pending',
+      pillIcon: 'log-in',
+      message: 'Sign in again to sync',
+      messageTone: 'pending',
+      pulsing: false,
+    };
+  }
   if (isOnline && (counts.isSyncing || counts.inProgress > 0)) {
     return {
       pill: 'Syncing',
       pillTone: 'info',
       pillIcon: null,
-      message: `Sending ${plural(Math.max(counts.inProgress, 1), 'change')}`,
+      message: counts.inProgress > 0 ? `Sending ${plural(counts.inProgress, 'change')}` : 'Checking for updates',
       messageTone: 'default',
       pulsing: true,
     };
@@ -76,7 +103,9 @@ function describe(
     pill: 'Online',
     pillTone: 'synced',
     pillIcon: null,
-    message: counts.lastSyncedAt ? `All changes synced ${formatRelative(counts.lastSyncedAt, now)}` : 'All changes synced',
+    message: counts.lastSyncedAt
+      ? `All changes synced ${formatRelative(counts.lastSyncedAt, now)}`
+      : 'Nothing waiting to sync',
     messageTone: 'muted',
     pulsing: false,
   };
@@ -111,7 +140,8 @@ function PulseDot({ color, pulsing }: { color: string; pulsing: boolean }) {
 }
 
 /**
- * Persistent connectivity + outbox status. Tapping it opens the Sync tab.
+ * Persistent connectivity (NetInfo + simulated-offline switch) and live outbox status
+ * from `sync_queue`. Tapping it opens the Sync Queue tab.
  * `compact` is the single-pill variant used over the camera.
  */
 export function NetworkSyncBanner({ variant = 'full' }: { variant?: 'full' | 'compact' }) {

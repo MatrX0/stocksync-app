@@ -1,6 +1,6 @@
-// Data-access boundary for the UI. Screens import from here only — never from src/mocks
-// or src/db — so the mock internals can be swapped for SQLite + the Sync API in place.
-export { DuplicateSkuError, ItemNotFoundError } from '@/db/repositories/items';
+// Data-access boundary for the UI. Screens import from here only — never from src/db
+// directly — so storage and sync internals can change without touching screens.
+export { DuplicateSkuError, ItemNotFoundError, NegativeStockError, SyncEntryBusyError } from '@/db';
 export * from './use-device';
 export * from './use-inventory';
 export * from './use-insights';

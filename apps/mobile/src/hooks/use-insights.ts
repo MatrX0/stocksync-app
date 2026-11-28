@@ -1,11 +1,12 @@
-import { useMemo } from 'react';
-import { useStore } from 'zustand';
-import { outflowVelocity, stockStatus, type StockStatus, type Velocity } from '@/domain/stock';
-import { mockBackend } from '@/mocks';
-import type { MockState } from '@/mocks/mock-backend';
 import type { Item } from '@stocksync/shared';
+import { useLiveQuery } from 'drizzle-orm/expo-sqlite';
+import { useMemo } from 'react';
+import { itemRepository, movementRepository } from '@/db';
+import { outflowVelocity, stockStatus, type StockStatus, type Velocity } from '@/domain/stock';
+import { useNow } from '@/lib/use-now';
 
-const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const WEEK = 7 * 24 * HOUR;
 
 export interface CriticalItem {
   item: Item;
@@ -24,23 +25,22 @@ export interface Insights {
   critical: CriticalItem[];
 }
 
-const selectItems = (s: MockState) => s.items;
-const selectMovements = (s: MockState) => s.movements;
-const selectHydrated = (s: MockState) => s.hydrated;
-
-/** Phase 3: aggregate queries over local SQLite (`items` + `stock_movements`). */
+/** KPIs and restock priorities from local `items` + the last 7 days of `stock_movements`. */
 export function useInsights(): Insights {
-  const items = useStore(mockBackend.store, selectItems);
-  const movements = useStore(mockBackend.store, selectMovements);
-  const hydrated = useStore(mockBackend.store, selectHydrated);
+  const now = useNow(5 * 60_000);
+  // Hour-aligned window keeps the live query stable between refreshes.
+  const since = Math.floor((now - WEEK) / HOUR) * HOUR;
+  const itemsQuery = useLiveQuery(itemRepository.activeItemsQuery());
+  const movementsQuery = useLiveQuery(movementRepository.sinceQuery(since), [since]);
+  const items = itemsQuery.data;
+  const movements = movementsQuery.data;
+  const isLoading = itemsQuery.updatedAt === undefined || movementsQuery.updatedAt === undefined;
 
   return useMemo(() => {
-    const now = Date.now();
-    const active = items.filter((item) => item.deleted_at === null);
     const critical: CriticalItem[] = [];
     let lowStock = 0;
     let outOfStock = 0;
-    for (const item of active) {
+    for (const item of items) {
       const status = stockStatus(item);
       if (status === 'healthy') continue;
       if (status === 'low') lowStock += 1;
@@ -51,11 +51,7 @@ export function useInsights(): Insights {
       if (a.status !== b.status) return a.status === 'out' ? -1 : 1;
       return (a.velocity.daysOfCover ?? Infinity) - (b.velocity.daysOfCover ?? Infinity);
     });
-    const since = now - 7 * DAY;
-    const unitsOut7d = movements.reduce(
-      (sum, m) => (m.delta < 0 && m.created_at >= since ? sum - m.delta : sum),
-      0,
-    );
-    return { isLoading: !hydrated, totalItems: active.length, lowStock, outOfStock, unitsOut7d, critical };
-  }, [items, movements, hydrated]);
+    const unitsOut7d = movements.reduce((sum, m) => (m.delta < 0 && m.created_at >= now - WEEK ? sum - m.delta : sum), 0);
+    return { isLoading, totalItems: items.length, lowStock, outOfStock, unitsOut7d, critical };
+  }, [items, movements, now, isLoading]);
 }

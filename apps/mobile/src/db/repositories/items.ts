@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import {
   ItemInputSchema,
   type Item,
@@ -96,6 +96,48 @@ export function createItemRepository(deps: RepositoryDeps) {
     list: (search?: string): Item[] => activeItemsQuery(search).all(),
 
     getById: (id: string): Item | undefined => findActive(db, id),
+
+    /** Live-query builder for every item, soft-deleted included (outbox summaries). */
+    everyItemQuery: () => db.select().from(items),
+
+    /** Live-query builder for one active item (empty result once soft-deleted). */
+    byIdQuery: (id: string) =>
+      db
+        .select()
+        .from(items)
+        .where(and(eq(items.id, id), isNull(items.deleted_at)))
+        .limit(1),
+
+    /**
+     * Scanner lookup: exact barcode (indexed) or SKU, case-insensitive. Purely local —
+     * a scan resolves in the same frame with no network dependency.
+     */
+    findByCode(code: string): Item | undefined {
+      const value = code.trim();
+      if (!value) return undefined;
+      return db
+        .select()
+        .from(items)
+        .where(
+          and(isNull(items.deleted_at), or(eq(items.barcode, value), sql`${items.sku} = ${value} COLLATE NOCASE`)),
+        )
+        .orderBy(sql`${items.barcode} = ${value} DESC`)
+        .limit(1)
+        .get();
+    },
+
+    /** A random active barcode (powers "Simulate barcode scan" for testing without a camera). */
+    sampleBarcode(): string | undefined {
+      return (
+        db
+          .select({ barcode: items.barcode })
+          .from(items)
+          .where(and(isNull(items.deleted_at), isNotNull(items.barcode)))
+          .orderBy(sql`random()`)
+          .limit(1)
+          .get()?.barcode ?? undefined
+      );
+    },
 
     /**
      * Creates an item with `current_stock = 0` and enqueues ITEM/CREATE atomically.

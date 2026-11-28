@@ -1,18 +1,34 @@
-import { DEMO_DEVICE_ID, mockBackend } from '@/mocks';
+import { db, repositoryDeps } from '@/db';
+import { eraseLocalData } from '@/db/maintenance';
+import { seedDemoData } from '@/db/seed/demo-data';
+import { getSessionUser, useSessionUser } from '@/features/auth/auth-store';
+import { getDeviceId, useDeviceId } from '@/lib/device-id';
 
 export interface DeviceInfo {
-  /** Stable id sent as `device_id` with every sync push. */
+  /** Stable per-install id, stamped on movements and sent with each sync push. */
   deviceId: string;
-  /** Where the UI's data currently comes from. */
-  dataSource: 'mock' | 'sqlite';
+  dataSource: 'sqlite';
 }
 
-/** Phase 3: a persisted device UUID generated on first launch. */
 export function useDeviceInfo(): DeviceInfo {
-  return { deviceId: DEMO_DEVICE_ID, dataSource: 'mock' };
+  return { deviceId: useDeviceId() ?? 'loading', dataSource: 'sqlite' };
+}
+
+/**
+ * Sample data is a local-only demo feature. Seeded items and their "already synced"
+ * history do not exist on the server, so loading them into a syncing account would
+ * produce movements the server must reject.
+ */
+export function useCanLoadSampleData(): boolean {
+  return useSessionUser()?.kind === 'demo';
 }
 
 export const demoActions = {
-  /** Restores the seeded demo items, ledger and outbox. */
-  reset: (): void => mockBackend.actions.reset(),
+  /** Loads the sample warehouse into an empty local database (demo sessions only). */
+  loadSampleData: (): boolean => {
+    if (getSessionUser()?.kind !== 'demo') return false;
+    return seedDemoData({ ...repositoryDeps, userId: 'demo-staff', deviceId: getDeviceId() });
+  },
+  /** Deletes all local items, movements and outbox entries on this device. */
+  eraseLocalData: (): void => eraseLocalData(db),
 };

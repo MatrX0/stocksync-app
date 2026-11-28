@@ -24,6 +24,11 @@ export const SyncStatusSchema = z.enum(['PENDING', 'IN_PROGRESS', 'FAILED']);
 export const SyncStatus = SyncStatusSchema.enum;
 export type SyncStatus = z.infer<typeof SyncStatusSchema>;
 
+/** Role from Firebase Auth Custom Claims (`role`). A missing claim means `staff` (least privilege). */
+export const UserRoleSchema = z.enum(['admin', 'staff']);
+export const UserRole = UserRoleSchema.enum;
+export type UserRole = z.infer<typeof UserRoleSchema>;
+
 /**
  * Per-operation outcome returned by `POST /sync/push`.
  * - APPLIED          — mutation committed to Firestore.
