@@ -1,28 +1,49 @@
 import { memo, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, View } from 'react-native';
-import { Button, Card, Icon, showToast, Text } from '@/components/ui';
+import { Button, Card, Icon, showToast, Text, type IconName } from '@/components/ui';
 import { formatClock } from '@/domain/format';
-import { SyncEntryBusyError, syncActions, type SyncQueueRow } from '@/hooks';
+import { SyncEntryBusyError, syncActions, type FailureKind, type SyncQueueRow } from '@/hooks';
 import { createStyles, useTheme } from '@/theme';
 
 const STATUS_ICON = { PENDING: 'clock', FAILED: 'alert-triangle' } as const;
 
+const FAILURE_ICON: Record<FailureKind, IconName> = {
+  rejected: 'x-octagon',
+  exhausted: 'cloud-off',
+  invalid: 'alert-octagon',
+  retrying: 'wifi-off',
+};
+
+function discardMessage(row: SyncQueueRow, reconciles: boolean): string {
+  const { entry, summary } = row;
+  const resync = reconciles ? ' The item is then re-synced from the server, so this device matches it again.' : '';
+  if (entry.entity_type === 'MOVEMENT') {
+    return `${summary.delta} on ${summary.title} will never reach the server and is reversed on this device.${resync}`;
+  }
+  if (entry.action === 'CREATE') {
+    return reconciles
+      ? `${summary.title} will never reach the server. If the server does not have this item, it is removed from this device once nothing else is queued for it.`
+      : `${summary.title} will never reach the server. The copy on this device stays.`;
+  }
+  return reconciles
+    ? `This edit will never reach the server.${resync}`
+    : 'This edit will never reach the server. The copy on this device stays as it is.';
+}
+
 function confirmDiscard(row: SyncQueueRow) {
-  const isMovement = row.entry.entity_type === 'MOVEMENT';
-  Alert.alert(
-    'Discard this change?',
-    isMovement
-      ? `${row.summary.delta} on ${row.summary.title} will never reach the server, and it is reversed on this device.`
-      : 'This edit will never reach the server. The copy on this device stays as it is.',
-    [
+  const reconciles = syncActions.discardReconciles();
+  Alert.alert('Discard this change?', discardMessage(row, reconciles), [
       { text: 'Keep', style: 'cancel' },
       {
         text: 'Discard',
         style: 'destructive',
         onPress: () => {
           try {
-            syncActions.discard(row.entry.id);
-            showToast('Change discarded', { tone: 'neutral', icon: 'trash-2' });
+            const result = syncActions.discard(row.entry.id);
+            showToast(result.reconciles ? 'Discarded. Re-syncing the item from the server.' : 'Change discarded', {
+              tone: 'neutral',
+              icon: result.reconciles ? 'refresh-cw' : 'trash-2',
+            });
           } catch (error) {
             const message =
               error instanceof SyncEntryBusyError
@@ -32,8 +53,7 @@ function confirmDiscard(row: SyncQueueRow) {
           }
         },
       },
-    ],
-  );
+  ]);
 }
 
 /** One outbox entry: summary, status, error callout, actions and the raw payload. */
@@ -41,7 +61,7 @@ export const SyncRow = memo(function SyncRow({ row }: { row: SyncQueueRow }) {
   const styles = useStyles();
   const { colors } = useTheme();
   const [expanded, setExpanded] = useState(false);
-  const { entry, summary } = row;
+  const { entry, summary, failure } = row;
   const failed = entry.status === 'FAILED';
   const inProgress = entry.status === 'IN_PROGRESS';
 
@@ -85,11 +105,28 @@ export const SyncRow = memo(function SyncRow({ row }: { row: SyncQueueRow }) {
       </View>
 
       {entry.last_error ? (
-        <View style={[styles.callout, failed ? styles.calloutFailed : styles.calloutPending]}>
-          <Icon name={failed ? 'x-octagon' : 'wifi-off'} size={16} color={failed ? 'failed' : 'pending'} />
-          <Text variant="caption" tone={failed ? 'failed' : 'pending'} style={styles.calloutText}>
-            {entry.last_error}
-          </Text>
+        <View
+          style={[styles.callout, failed ? styles.calloutFailed : styles.calloutPending]}
+          accessible
+          accessibilityLabel={`${failure?.label ?? 'Error'}. Server said: ${entry.last_error}. ${failure?.advice ?? ''}`}
+        >
+          <Icon name={FAILURE_ICON[failure?.kind ?? 'rejected']} size={16} color={failed ? 'failed' : 'pending'} />
+          <View style={styles.calloutText}>
+            {failure ? (
+              <Text variant="label" tone={failed ? 'failed' : 'pending'}>
+                {failure.label}
+              </Text>
+            ) : null}
+            {/* The exact error the server (or this device) recorded, verbatim and selectable. */}
+            <Text variant="monoSmall" tone={failed ? 'failed' : 'pending'} selectable>
+              {entry.last_error}
+            </Text>
+            {failure && failed ? (
+              <Text variant="caption" tone="muted">
+                {failure.advice}
+              </Text>
+            ) : null}
+          </View>
         </View>
       ) : null}
 
@@ -141,7 +178,7 @@ const useStyles = createStyles((t) => ({
   },
   calloutFailed: { backgroundColor: t.colors.failedSoft },
   calloutPending: { backgroundColor: t.colors.pendingSoft },
-  calloutText: { flex: 1 },
+  calloutText: { flex: 1, gap: t.spacing.xxs },
   payload: {
     padding: t.spacing.md,
     borderRadius: t.radius.control,

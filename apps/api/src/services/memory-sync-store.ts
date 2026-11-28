@@ -115,4 +115,23 @@ export class MemorySyncStore implements SyncStore {
       .slice(0, limit)
       .map(clone);
   }
+
+  async getItems(ids: readonly string[]): Promise<ServerItem[]> {
+    return ids.flatMap((id) => {
+      const entry = this.items.get(id);
+      return entry ? [clone(entry.value)] : [];
+    });
+  }
+
+  async activeItems(): Promise<ServerItem[]> {
+    return [...this.items.values()].map((e) => e.value).filter((item) => item.deleted_at === null).map(clone);
+  }
+
+  async movementsForItemSince(itemId: string, since: number): Promise<StockMovement[]> {
+    return [...this.movements.values()]
+      .map((e) => e.value)
+      .filter((m) => m.item_id === itemId && m.created_at >= since)
+      .sort((a, b) => b.created_at - a.created_at)
+      .map(clone);
+  }
 }

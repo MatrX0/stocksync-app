@@ -153,9 +153,29 @@ export const SyncCursorSchema = z
     return z.NEVER;
   });
 
+/** Max item ids in one targeted (reconcile) pull. */
+export const SYNC_RECONCILE_MAX_ITEMS = 100;
+
+/**
+ * `item_ids=<uuid>,<uuid>` — targeted reconcile pull. Comma-separated in the query string,
+ * normalized to a de-duplicated array.
+ */
+export const SyncPullItemIdsSchema = z
+  .string()
+  .optional()
+  .transform((value) => (value ? [...new Set(value.split(',').map((id) => id.trim()).filter(Boolean))] : undefined))
+  .pipe(z.array(UuidSchema).min(1).max(SYNC_RECONCILE_MAX_ITEMS).optional());
+
 export const SyncPullQuerySchema = z.object({
   since: SyncCursorSchema,
   limit: z.coerce.number().int().min(1).max(SYNC_PULL_MAX_LIMIT).default(SYNC_PULL_DEFAULT_LIMIT),
+  /**
+   * Targeted reconcile pull: when set, the response holds the current server copy of
+   * exactly these items (soft-deleted included; unknown ids are simply absent), no
+   * movements, `cursor` = `since` and `has_more` = false. Clients use it to re-sync items
+   * after discarding a failed outbox entry and must NOT advance their pull cursor with it.
+   */
+  item_ids: SyncPullItemIdsSchema,
 });
 export type SyncPullQuery = z.infer<typeof SyncPullQuerySchema>;
 

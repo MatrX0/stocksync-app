@@ -10,10 +10,10 @@
     "backgroundColor": "#0E1116",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.stocksync.mobile"
+      "bundleIdentifier": "com.stocksync.app"
     },
     "android": {
-      "package": "com.stocksync.mobile",
+      "package": "com.stocksync.app",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",

@@ -8,17 +8,17 @@ import { IBMPlexSans_600SemiBold } from '@expo-google-fonts/ibm-plex-sans/600Sem
 import { IBMPlexSans_700Bold } from '@expo-google-fonts/ibm-plex-sans/700Bold';
 import { useMigrations } from 'drizzle-orm/expo-sqlite/migrator';
 import { useFonts } from 'expo-font';
-import { Stack } from 'expo-router';
+import { Stack, type ErrorBoundaryProps } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { EmptyState, iconFont } from '@/components/ui';
+import { EmptyState, ErrorFallback, iconFont } from '@/components/ui';
 import { db } from '@/db';
 import migrations from '@/db/migrations/migrations';
 import { startAuth, useAuthStatus } from '@/features/auth/auth-store';
 import { loadDeviceId, useDeviceId } from '@/lib/device-id';
-import { startNetworkMonitor } from '@/lib/network-state';
+import { loadSimulatedOffline, startNetworkMonitor } from '@/lib/network-state';
 import { createStyles, ThemeProvider, useThemeController } from '@/theme';
 
 // Keep the native splash up until fonts, theme preference and session are ready,
@@ -36,6 +36,14 @@ const FONTS = {
   IBMPlexMono_600SemiBold,
   ...iconFont,
 };
+
+/** Last-resort fallback: any render crash anywhere in the app lands here instead of a white screen. */
+export function ErrorBoundary(props: ErrorBoundaryProps) {
+  useEffect(() => {
+    void SplashScreen.hideAsync().catch(() => undefined);
+  }, []);
+  return <ErrorFallback {...props} />;
+}
 
 export default function RootLayout() {
   return (
@@ -61,8 +69,14 @@ function RootNavigator() {
   useEffect(() => {
     void loadDeviceId();
   }, []);
+  // "Simulate offline" must be restored before the SyncEngine's startup run can go online.
+  const [networkRestored, setNetworkRestored] = useState(false);
+  useEffect(() => {
+    void loadSimulatedOffline().finally(() => setNetworkRestored(true));
+  }, []);
 
   const ready =
+    networkRestored &&
     (fontsLoaded || fontError !== null) &&
     hydrated &&
     deviceId !== null &&

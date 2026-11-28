@@ -6,7 +6,16 @@ import { auditRoutes } from './modules/audit/routes';
 import { healthRoutes } from './modules/health/routes';
 import { itemRoutes } from './modules/items/routes';
 import { meRoutes } from './modules/me/routes';
+import { pushTokenRoutes } from './modules/push-tokens/routes';
+import { reportRoutes } from './modules/reports/routes';
 import { syncRoutes } from './modules/sync/routes';
+import {
+  MemoryPushTokenStore,
+  noopNotifier,
+  type LowStockNotifier,
+  type PushTokenStore,
+} from './services/low-stock-alerts';
+import { ReportService } from './services/report-service';
 import { SyncService } from './services/sync-service';
 import type { SyncStore } from './services/sync-store';
 import type { UploadUrlSigner } from './services/upload-url-service';
@@ -17,12 +26,24 @@ export interface AppDeps {
   store: SyncStore;
   signer: UploadUrlSigner;
   clock?: () => number;
+  /** Low-stock push hook (FCM in production). Defaults to a no-op. */
+  notifier?: LowStockNotifier | ((log: FastifyInstance['log']) => LowStockNotifier);
+  /** FCM device tokens. Defaults to an in-memory store. */
+  pushTokens?: PushTokenStore;
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const clock = deps.clock ?? Date.now;
   const app = Fastify({ logger: { level: deps.logLevel }, bodyLimit: 1024 * 1024 });
-  const service = new SyncService(deps.store, clock);
+  const notifier = typeof deps.notifier === 'function' ? deps.notifier(app.log) : (deps.notifier ?? noopNotifier);
+  // Alerts are fire-and-forget after the sync transaction: a failure is logged, never surfaced to the device.
+  const safeNotifier: LowStockNotifier = {
+    notify: (alerts) =>
+      notifier.notify(alerts).catch((error: unknown) => app.log.warn({ err: error }, 'low-stock notifier failed')),
+  };
+  const service = new SyncService(deps.store, clock, safeNotifier);
+  const reports = new ReportService(deps.store, clock);
+  const pushTokens = deps.pushTokens ?? new MemoryPushTokenStore();
 
   app.decorateRequest('user', null as never);
 
@@ -55,6 +76,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       await api.register(syncRoutes(service));
       await api.register(auditRoutes(service));
       await api.register(itemRoutes(service, deps.signer, clock));
+      await api.register(reportRoutes(reports));
+      await api.register(pushTokenRoutes(pushTokens, clock));
     },
     { prefix: '/api/v1' },
   );

@@ -16,6 +16,7 @@ import { NetworkSyncBanner } from '@/features/sync-status/network-status-banner'
 import { STOCK_STATUS_LABEL, STOCK_STATUS_TONE } from '@/domain/stock';
 import { stockAdjustmentActions, useInsights, type CriticalItem } from '@/hooks';
 import { createStyles } from '@/theme';
+import { ServerCheckCard } from './server-check-card';
 
 function Kpi({ label, value, tone = 'default' }: { label: string; value: string; tone?: TextTone }) {
   const styles = useStyles();
@@ -108,12 +109,13 @@ export function InsightsScreen() {
           />
         </View>
       )}
+      {insights.isLoading ? null : <ServerCheckCard items={insights.items} />}
       <View style={styles.sectionTitle}>
         <Text variant="heading" accessibilityRole="header">
           Needs restocking
         </Text>
         <Text variant="caption" tone="muted">
-          Soonest to run out first, from the last 7 days of movements.
+          At or below the minimum, soonest to run out first (7-day consumption velocity).
         </Text>
       </View>
     </View>
@@ -121,7 +123,7 @@ export function InsightsScreen() {
 
   return (
     <View style={styles.root}>
-      <ScreenHeader title="Insights" meta="Last 7 days">
+      <ScreenHeader title="Low Stock & Insights" meta="Last 7 days, from this device">
         <NetworkSyncBanner />
       </ScreenHeader>
       <FlashList

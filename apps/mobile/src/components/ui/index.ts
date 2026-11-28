@@ -6,6 +6,7 @@ export { Button, type ButtonVariant } from './button';
 export { Card } from './card';
 export { Chip } from './chip';
 export { EmptyState } from './empty-state';
+export { ErrorFallback, type ErrorFallbackProps } from './error-fallback';
 export { Icon, iconFont, type IconName } from './icon';
 export { IconButton } from './icon-button';
 export { Input, type InputProps } from './input';

@@ -13,7 +13,7 @@ const useDeviceIdStore = create<{ deviceId: string | null }>(() => ({ deviceId: 
 export async function loadDeviceId(): Promise<string> {
   const existing = useDeviceIdStore.getState().deviceId;
   if (existing) return existing;
-  let id: string | null = null;
+  let id: string | null;
   try {
     id = await AsyncStorage.getItem(STORAGE_KEY);
   } catch {

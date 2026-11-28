@@ -3,13 +3,19 @@ import { useLiveQuery } from 'drizzle-orm/expo-sqlite';
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { itemRepository, syncQueueRepository } from '@/db';
+import { parseReconcileIds } from '@/db/repositories/reconcile-state';
 import type { DiscardResult } from '@/db/repositories/sync-queue';
+import { classifyFailure, type FailureInfo } from '@/domain/sync-failure';
 import { summarizeSyncEntry, type SyncEntrySummary } from '@/domain/sync-summary';
-import { requestSync, syncEngine, useSyncEngineStore, type SyncEngineStatus } from '@/sync';
+
+export type { FailureInfo, FailureKind } from '@/domain/sync-failure';
+import { isOnlineNow } from '@/lib/network-state';
+import { canSync, requestSync, syncEngine, useSyncEngineStore, type SyncEngineStatus } from '@/sync';
 
 export interface SyncQueueRow {
   entry: SyncQueueEntry;
   summary: SyncEntrySummary;
+  failure: FailureInfo | null;
 }
 
 export interface SyncQueueGroup {
@@ -70,15 +76,19 @@ export interface UseSyncQueueResult extends SyncState {
   isLoading: boolean;
   groups: SyncQueueGroup[];
   counts: SyncCounts;
+  /** Items whose server copy will be re-read on the next sync (after a discard). */
+  reconcilePending: number;
 }
 
 /** The persisted outbox (`sync_queue`), live and grouped by status. */
 export function useSyncQueue(): UseSyncQueueResult {
   const queueQuery = useLiveQuery(syncQueueRepository.entriesQuery());
   const itemsQuery = useLiveQuery(itemRepository.everyItemQuery());
+  const reconcileQuery = useLiveQuery(syncQueueRepository.reconcileStateQuery());
   const state = useSyncCounts();
   const queue = queueQuery.data;
   const items = itemsQuery.data;
+  const reconcilePending = parseReconcileIds(reconcileQuery.data[0]?.value).length;
   const isLoading = queueQuery.updatedAt === undefined;
 
   return useMemo(() => {
@@ -87,11 +97,21 @@ export function useSyncQueue(): UseSyncQueueResult {
       status,
       rows: queue
         .filter((entry) => entry.status === status)
-        .map((entry) => ({ entry, summary: summarizeSyncEntry(entry, itemsById) })),
+        .map((entry) => ({ entry, summary: summarizeSyncEntry(entry, itemsById), failure: classifyFailure(entry) })),
     }));
     const counts = { pending: state.pending, inProgress: state.inProgress, failed: state.failed };
-    return { ...state, isLoading, groups, counts };
-  }, [queue, items, state, isLoading]);
+    return { ...state, isLoading, groups, counts, reconcilePending };
+  }, [queue, items, state, isLoading, reconcilePending]);
+}
+
+export interface DiscardOutcome extends DiscardResult {
+  /** True when the item will be re-synced from the server (now if online, else on reconnect). */
+  reconciles: boolean;
+}
+
+/** After a discard: re-read the server copy right away when possible (otherwise it waits in SQLite). */
+function afterDiscard(): void {
+  if (isOnlineNow()) requestSync('manual');
 }
 
 /** Outbox commands. Retries are handed straight to the SyncEngine. */
@@ -108,5 +128,21 @@ export const syncActions = {
     if (changed > 0) requestSync('manual');
     return changed;
   },
-  discard: (queueId: string): DiscardResult => syncQueueRepository.discard(queueId),
+  /**
+   * Drops an entry (a movement is also reversed locally). For accounts that sync, the
+   * item is then reconciled with `/sync/pull?item_ids=…` so local state matches the server.
+   */
+  discard: (queueId: string): DiscardOutcome => {
+    const reconcile = canSync();
+    const result = syncQueueRepository.discard(queueId, { reconcile });
+    if (result.reconcileItemId) afterDiscard();
+    return { ...result, reconciles: result.reconcileItemId !== null };
+  },
+  discardAllFailed: (): number => {
+    const count = syncQueueRepository.discardAllFailed({ reconcile: canSync() });
+    if (count > 0 && canSync()) afterDiscard();
+    return count;
+  },
+  /** Whether discards are followed by a server reconcile (false in demo mode). */
+  discardReconciles: (): boolean => canSync(),
 };

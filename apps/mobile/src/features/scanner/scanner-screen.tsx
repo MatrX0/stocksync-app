@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions, type BarcodeScanningResult, type BarcodeType } from 'expo-camera';
-import { router, useIsFocused } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { router, useFocusEffect, useIsFocused } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Linking, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BottomSheet, Button, IconButton, Input, Text } from '@/components/ui';
@@ -30,13 +30,16 @@ export function ScannerScreen() {
   const paused = !isFocused || isAdjusting || manualOpen || notFound !== null;
   const granted = permission?.granted ?? false;
 
-  // Leaving the tab turns the torch off and forgets the last result.
-  useEffect(() => {
-    if (!isFocused) {
-      setTorch(false);
-      clear();
-    }
-  }, [isFocused, clear]);
+  // Leaving the tab (blur = focus-effect cleanup) turns the torch off and forgets the last result.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        setTorch(false);
+        clear();
+      },
+      [clear],
+    ),
+  );
 
   const react = (outcome: ReturnType<typeof submitCode>) => {
     if (!outcome) return;

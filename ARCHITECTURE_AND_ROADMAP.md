@@ -165,6 +165,33 @@ Kaynak: `apps/api/src/services/sync-service.ts`, `apps/mobile/src/sync/`, `packa
 - **Pull uzlaştırma:** yerel `current_stock` = sunucu stoğu + bu cihazın henüz onaylanmamış deltaları. Yanıtı kaybolmuş ama sunucuda uygulanmış hareketler önce "senkronize" işaretlenir (çift sayım olmaz). Metaveride yerel LWW; aynı SKU çakışması olan sunucu kaydı atlanır ve raporlanır.
 - **Demo oturumu senkronize olmaz** (API'ye erişimi yoktur); örnek veri yükleme yalnızca demo oturumunda mümkündür.
 
+### 2.6. Uygulama Notları (Faz 4 — 2026-11-28)
+
+Kaynak: `packages/shared/src/{stock,reports,push,demo-catalog}.ts`, `apps/api/src/services/{report-service,low-stock-alerts,fcm,demo-seed}.ts`, `apps/mobile/src/db/repositories/{reconcile-state,pull}.ts`.
+
+**Şema / sözleşme değişiklikleri** (SQLite migration yok)
+- **Ortak stok kuralı** (`stockStatus`): `current_stock <= 0` → `out`, `current_stock <= min_stock_threshold` → `low`. Eşik "kabul edilebilir en düşük seviye"dir; eşiğe *ulaşmak* uyarıdır. Mobil liste, Insights, sunucu raporu ve push tetikleyicisi aynı fonksiyonu kullanır. 7 günlük tüketim hızı (`outflowVelocity`) da ortaktır: penceredeki tüm negatif deltalar (SALE, DAMAGE, negatif AUDIT), istemci saatine göre.
+- **`GET /sync/pull?item_ids=a,b`** (en fazla 100 UUID): hedefli uzlaştırma çekimi. Bu ürünlerin güncel sunucu kopyası (silinmişler dahil), hareket yok, `cursor = since`, `has_more = false`. İstemci bu yanıtla imleci **ilerletmez**.
+- **`GET /reports/low-stock`**: `generated_at`, `window_days` (7), `total_items` ve her düşük ürün için `item` (sunucu stoğu), `status` (`low`/`out`), `units_out`, `daily_out[7]`, `velocity_per_day`, `days_of_cover`. Sıralama: önce `out`, sonra en erken bitecek olan.
+- **`POST /push-tokens`**: `{ token, platform: android|ios, device_id }` → Firestore `/push_tokens/{sha256(token)}` (`token, uid, platform, device_id, updated_at`). Yalnızca Admin SDK erişir (kurallar istemciyi reddeder).
+- **Mobil `sync_state.reconcile_item_ids`**: JSON dizisi; discard ile **aynı transaction'da** yazılır (yeni tablo/kolon yok).
+
+**Senkronizasyon Merkezi (Discard + uzlaştırma)**
+- FAILED kayıtlar sebebine göre sınıflanır: sunucu reddi, otomatik denemeler tükendi, cihazda geçersiz (bozuk payload). Sunucunun tam hata metni (`last_error`) olduğu gibi gösterilir.
+- **Retry** kaydı `PENDING`'e alır ve `retry_count`'u sıfırlar (elle yeniden deneme yeni bir karardır).
+- **Discard** (gerçek hesapta): kuyruk satırı silinir, onaylanmamış hareketin deltası yerelde geri alınır ve ürün id'si uzlaştırma kümesine eklenir. Sonraki senkronizasyonda (push'tan sonra, imleç çekiminden önce) hedefli çekim yapılır: sunucu metaverisi yerel kopyayı ezer (o ürün için kuyrukta başka ITEM değişikliği yoksa; varsa normal LWW), stok = sunucu stoğu + bu cihazın onaylanmamış deltaları. Sunucunun hiç bilmediği ve kuyrukta başka işi kalmamış ürün yerelde soft-delete edilir (outbox kaydı oluşturulmaz). Çevrimdışıyken yapılan discard bağlantı gelince uygulanır. Demo oturumunda uzlaştırma yoktur.
+- Bozuk payload'lı kayıtlar da artık atılabilir (önceden `discard` hata veriyordu).
+
+**Düşük stok uyarısı (FCM)**
+- `SyncService`, *commit edilmiş* her `APPLIED` hareketin önceki/sonraki durumunu karşılaştırır; durum kötüleşirse (healthy→low, healthy/low→out) uyarı toplanır ve toplu işlemden sonra beklenmeden (fire-and-forget) gönderilir. Transaction yeniden denemeleri ve `ALREADY_APPLIED` tekrarları uyarıyı çoğaltmaz; eşzamanlı cihazlarda eşik geçişi başına tek uyarı. `LOW_STOCK_ALERTS=fcm|log|off`; kayıtlı token yoksa sessizce (debug log) hiçbir şey yapmaz; ölü token'lar silinir. Mobil tarafta token kaydı (expo-notifications + native FCM kimlik bilgileri) henüz yapılmadı.
+
+**Demo / seed**
+- 15 ürünlük katalog (EAN-13) ve deterministik 7 günlük geçmiş `packages/shared`'dadır. `pnpm --filter api seed:demo` aynı veriyi `SyncService` üzerinden Firestore'a yazar (stok yalnızca hareketlerle oluşur), SKU'ya göre idempotenttir, `NODE_ENV=production`'da çalışmaz, emülatör dışında `--yes` ister.
+- "Simulate offline mode" anahtarı artık `AsyncStorage`'da kalıcıdır; açılışta SyncEngine başlamadan önce geri yüklenir.
+
+**Sağlamlaştırma**
+- Expo Router `ErrorBoundary`: kök (tema sağlayıcısına ve fontlara bağımlı olmayan yedek ekran) ve oturum açılmış alan. ESLint 10 (typescript-eslint + react-hooks) tüm paketlerde: `pnpm -r lint`.
+
 ---
 
 ## 3. Senkronizasyon ve Çakışma Çözüm Protokolü
@@ -227,7 +254,9 @@ Belirtilen zaman damgasından sonra bulutta değişen tüm ürünleri ve hareket
 
 ### Diğer Uç Noktalar
 - `POST /api/v1/items/upload-url` — Ürün görseli yüklemek için Firebase Storage Signed URL üretir.
-- `GET /api/v1/reports/low-stock` — Kritik stok seviyesinin altındaki ürünleri döner.
+- `GET /api/v1/reports/low-stock` — Kritik stok seviyesindeki veya altındaki ürünleri 7 günlük tüketim hızıyla döner (§2.6).
+- `GET /api/v1/sync/pull?item_ids=a,b` — Hedefli uzlaştırma çekimi; imleç değişmez (§2.6).
+- `POST /api/v1/push-tokens` — Düşük stok bildirimleri için FCM cihaz token'ı kaydı (§2.6).
 - `GET /api/v1/audit/:itemId` — İlgili ürünün tüm stok hareket geçmişini döner.
 
 ---
@@ -282,8 +311,8 @@ stocksync-monorepo/
 - **Kabul Kriteri:** Cihaz uçak modundan çıktığında bekleyen işlemler otomatik olarak Firestore'a aktarılmalı ve ikinci bir cihaza `pull` ile yansımalıdır.
 
 ### Hafta 4: Dayanıklılık, Test ve Portfolyo Sunumu
-- [ ] Başarısız veya reddedilen işlemleri gösteren "Senkronizasyon Merkezi" ekranının yapılması.
-- [ ] Stres testleri: Çift cihazla aynı üründe çevrimdışı çakışma testi ve paket tekrarı (idempotency) testi.
-- [ ] Kritik stok altı ürünler için özet ekranı ve opsiyonel FCM bildirim tetikleyicisi.
-- [ ] GitHub `README.md`, `docs/ADR.md` dosyalarının tamamlanması ve 60 saniyelik uçak modu demo videosunun kaydedilmesi.
+- [x] Başarısız veya reddedilen işlemleri gösteren "Senkronizasyon Merkezi" ekranının yapılması. *(Hata sınıflandırması, Retry / Discard / Discard all, discard sonrası `/sync/pull?item_ids=` ile otomatik uzlaştırma — §2.6.)*
+- [x] Stres testleri: Çift cihazla aynı üründe çevrimdışı çakışma testi ve paket tekrarı (idempotency) testi. *(API: in-memory + Firestore emülatörü; uçtan uca: `apps/mobile/src/sync/e2e.test.ts`.)*
+- [x] Kritik stok altı ürünler için özet ekranı ve opsiyonel FCM bildirim tetikleyicisi. *("Low Stock & Insights" sekmesi + sunucu çapraz kontrolü, `GET /reports/low-stock`, `LOW_STOCK_ALERTS`; mobil FCM token kaydı henüz yok.)*
+- [ ] GitHub `README.md`, `docs/ADR.md` dosyalarının tamamlanması ve 60 saniyelik uçak modu demo videosunun kaydedilmesi. *(README ve ADR-006/007 tamamlandı; video kaydı kullanıcıda.)*
 - **Kabul Kriteri:** Demo videosunda uçak modunda yapılan işlemlerin internet gelince hatasız senkronize olduğu uçtan uca kanıtlanmalıdır.

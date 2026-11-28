@@ -2,11 +2,21 @@ import { MovementSyncPayloadSchema, type SyncPushResponse, type SyncQueueEntry }
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { stockMovements, syncQueue, syncState } from '../schema';
 import type { SyncDatabase } from '../types';
+import { readReconcileIds } from './reconcile-state';
 
 /** Max automatic attempts for transient (5xx / network) failures before an entry is FAILED. */
 export const MAX_SYNC_RETRIES = 5;
 
 export const SYNC_STATE_KEYS = { pullCursor: 'pull_cursor', lastSyncedAt: 'last_synced_at' } as const;
+
+/**
+ * Prefixes of the `last_error` texts this device writes itself, so the Sync Center can tell
+ * why an entry failed (anything else on a FAILED entry is the server's own rejection reason).
+ */
+export const LOCAL_FAILURE_PREFIX = {
+  unsendable: 'Stored change is invalid and cannot be sent: ',
+  exhausted: 'Gave up after ',
+} as const;
 
 export interface PushOutcome {
   /** APPLIED / ALREADY_APPLIED / STALE — removed from the outbox. */
@@ -135,7 +145,7 @@ export function createSyncOutbox(db: SyncDatabase) {
           .update(syncQueue)
           .set({
             status: 'FAILED',
-            last_error: `Gave up after ${MAX_SYNC_RETRIES} attempts. Last error: ${error}`,
+            last_error: `${LOCAL_FAILURE_PREFIX.exhausted}${MAX_SYNC_RETRIES} attempts. Last error: ${error}`,
           })
           .where(and(inArray(syncQueue.id, ids), sql`${syncQueue.retry_count} >= ${MAX_SYNC_RETRIES}`))
           .returning({ id: syncQueue.id })
@@ -169,6 +179,11 @@ export function createSyncOutbox(db: SyncDatabase) {
 
     pullCursor(): number {
       return Number(readState(SYNC_STATE_KEYS.pullCursor) ?? 0);
+    },
+
+    /** Items queued for a targeted reconcile pull (after a discard). */
+    reconcileItemIds(): string[] {
+      return readReconcileIds(db);
     },
 
     lastSyncedAt(): number | null {

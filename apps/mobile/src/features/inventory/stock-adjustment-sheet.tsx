@@ -1,12 +1,13 @@
 import { MovementReasonSchema, type MovementReason, type StockMovement } from '@stocksync/shared';
 import { router } from 'expo-router';
-import { memo, useEffect, useState } from 'react';
+import { memo, useState } from 'react';
 import { Pressable, Switch, View } from 'react-native';
 import { BottomSheet, Button, Icon, Input, showToast, Text } from '@/components/ui';
 import { formatCount, formatDelta, formatRelative } from '@/domain/format';
 import { MOVEMENT_REASON_LABEL, STOCK_STATUS_LABEL, STOCK_STATUS_TONE } from '@/domain/stock';
 import { QUICK_DELTAS, stockAdjustmentActions, useNetworkStatus, useStockAdjustment } from '@/hooks';
 import { haptics } from '@/lib/haptics';
+import { useNow } from '@/lib/use-now';
 import { createStyles, toneColors, useTheme } from '@/theme';
 import { DeltaRuler } from './delta-ruler';
 
@@ -102,18 +103,20 @@ export function StockAdjustmentSheet() {
   } = useStockAdjustment();
   const [text, setText] = useState('');
   const [commitError, setCommitError] = useState<string | null>(null);
-  const now = Date.now();
+  const now = useNow();
 
-  // Keep the custom field in step with quick buttons (but don't fight the user's typing).
-  useEffect(() => {
-    setText((previous) => (parseDelta(previous) === delta ? previous : delta === 0 ? '' : String(delta)));
+  // Adjusting state while rendering (react.dev "storing information from previous renders"),
+  // not in an effect: no extra render pass with stale values.
+  const [seen, setSeen] = useState({ delta, isOpen });
+  if (seen.delta !== delta || seen.isOpen !== isOpen) {
+    setSeen({ delta, isOpen });
+    // Keep the custom field in step with quick buttons (but don't fight the user's typing).
+    if (seen.delta !== delta) {
+      setText((previous) => (parseDelta(previous) === delta ? previous : delta === 0 ? '' : String(delta)));
+    }
+    // A delta change or a fresh sheet starts without a stale error.
     setCommitError(null);
-  }, [delta]);
-
-  // A fresh sheet starts without a stale error.
-  useEffect(() => {
-    if (!isOpen) setCommitError(null);
-  }, [isOpen]);
+  }
 
   if (!item || !preview) return null;
 

@@ -1,5 +1,7 @@
 import {
   ApiErrorSchema,
+  LowStockReportResponseSchema,
+  type LowStockReportResponse,
   SyncPullResponseSchema,
   SyncPushResponseSchema,
   type SyncPullResponse,
@@ -36,6 +38,13 @@ export class SyncApiError extends Error {
 export interface SyncApi {
   push(request: SyncPushRequest): Promise<SyncPushResponse>;
   pull(since: number, limit: number): Promise<SyncPullResponse>;
+  /** Targeted reconcile pull: the server copy of exactly these items; cursor untouched. */
+  pullItems(ids: readonly string[]): Promise<SyncPullResponse>;
+}
+
+/** Read-only server reports (`GET /reports/*`). Not used by the SyncEngine. */
+export interface ReportsApi {
+  lowStockReport(): Promise<LowStockReportResponse>;
 }
 
 export interface HttpSyncApiOptions {
@@ -47,7 +56,12 @@ export interface HttpSyncApiOptions {
   timeoutMs?: number;
 }
 
-export function createHttpSyncApi({ baseUrl, getToken, fetchImpl = fetch, timeoutMs = 20_000 }: HttpSyncApiOptions): SyncApi {
+export function createHttpSyncApi({
+  baseUrl,
+  getToken,
+  fetchImpl = fetch,
+  timeoutMs = 20_000,
+}: HttpSyncApiOptions): SyncApi & ReportsApi {
   const root = baseUrl.replace(/\/+$/, '');
 
   async function send(method: 'GET' | 'POST', path: string, body: unknown, forceRefresh: boolean): Promise<Response> {
@@ -78,7 +92,7 @@ export function createHttpSyncApi({ baseUrl, getToken, fetchImpl = fetch, timeou
     let res = await send(method, path, body, false);
     if (res.status === 401) res = await send(method, path, body, true); // expired token: refresh once
 
-    let json: unknown = null;
+    let json: unknown;
     try {
       json = await res.json();
     } catch {
@@ -104,5 +118,8 @@ export function createHttpSyncApi({ baseUrl, getToken, fetchImpl = fetch, timeou
     push: (body) => request('POST', '/sync/push', body, SyncPushResponseSchema),
     pull: (since, limit) =>
       request('GET', `/sync/pull?since=${encodeURIComponent(String(since))}&limit=${limit}`, undefined, SyncPullResponseSchema),
+    pullItems: (ids) =>
+      request('GET', `/sync/pull?item_ids=${ids.map(encodeURIComponent).join(',')}`, undefined, SyncPullResponseSchema),
+    lowStockReport: () => request('GET', '/reports/low-stock', undefined, LowStockReportResponseSchema),
   };
 }

@@ -1,6 +1,13 @@
-import { SYNC_PUSH_MAX_BATCH, toSyncOperation, type SyncOperation, type SyncPullResponse, type SyncQueueEntry } from '@stocksync/shared';
-import type { PullApplyReport } from '@/db/repositories/pull';
-import { MAX_SYNC_RETRIES, type SyncOutbox } from '@/db/repositories/sync-outbox';
+import {
+  SYNC_PUSH_MAX_BATCH,
+  SYNC_RECONCILE_MAX_ITEMS,
+  toSyncOperation,
+  type SyncOperation,
+  type SyncPullResponse,
+  type SyncQueueEntry,
+} from '@stocksync/shared';
+import type { PullApplyReport, ReconcileReport } from '@/db/repositories/pull';
+import { LOCAL_FAILURE_PREFIX, MAX_SYNC_RETRIES, type SyncOutbox } from '@/db/repositories/sync-outbox';
 import { SyncApiError, type SyncApi } from './api-client';
 import { backoffDelay } from './backoff';
 
@@ -25,6 +32,8 @@ export interface SyncRunReport {
   rejected: number;
   pulledItems: number;
   pulledMovements: number;
+  /** Items re-synced (or removed as local-only) by a targeted reconcile pull after a discard. */
+  reconciled: number;
 }
 
 export interface TimerPort {
@@ -35,6 +44,8 @@ export interface TimerPort {
 export interface SyncEngineDeps {
   outbox: SyncOutbox;
   applyPull: (page: SyncPullResponse) => PullApplyReport;
+  /** Applies a targeted reconcile pull for `ids` (after discards). Omitted → no reconciliation. */
+  applyReconcile?: (ids: readonly string[], page: SyncPullResponse) => ReconcileReport;
   /** null → sync disabled (no account / API not configured, e.g. demo mode). */
   getApi: () => SyncApi | null;
   deviceId: () => string;
@@ -61,6 +72,7 @@ const emptyReport = (outcome: SyncRunReport['outcome']): SyncRunReport => ({
   rejected: 0,
   pulledItems: 0,
   pulledMovements: 0,
+  reconciled: 0,
 });
 
 /**
@@ -153,7 +165,7 @@ export class SyncEngine {
           batch.push(entry);
         } catch (error) {
           report.rejected += 1;
-          this.deps.outbox.markUnsendable(entry.id, `Stored change is invalid and cannot be sent: ${errorMessage(error)}`);
+          this.deps.outbox.markUnsendable(entry.id, `${LOCAL_FAILURE_PREFIX.unsendable}${errorMessage(error)}`);
         }
       }
       if (operations.length === 0) continue;
@@ -172,10 +184,27 @@ export class SyncEngine {
       }
     }
 
+    let conflicts = 0;
+
+    // ---- reconcile: items whose outbox entries were discarded re-read their server copy ----
+    // After the push (the remaining queue is settled), before the cursor pull.
+    const reconcileIds = this.deps.applyReconcile ? this.deps.outbox.reconcileItemIds() : [];
+    for (let i = 0; i < reconcileIds.length; i += SYNC_RECONCILE_MAX_ITEMS) {
+      const ids = reconcileIds.slice(i, i + SYNC_RECONCILE_MAX_ITEMS);
+      let response: SyncPullResponse;
+      try {
+        response = await api.pullItems(ids);
+      } catch (error) {
+        return this.handleFailure(error, [], report); // ids stay queued in SQLite for the next run
+      }
+      const applied = this.deps.applyReconcile!(ids, response);
+      report.reconciled += applied.refreshed + applied.removedLocalOnly.length;
+      conflicts += applied.conflicts.length;
+    }
+
     // ---- pull: from the stored cursor (with a small overlap), page by page ----
     const cursor = this.deps.outbox.pullCursor();
     let since = cursor > 0 ? Math.max(0, cursor - (this.deps.pullOverlapMs ?? 10_000)) : 0;
-    let conflicts = 0;
     for (let page = 0; page < (this.deps.maxPullPages ?? 20); page++) {
       let response: SyncPullResponse;
       try {

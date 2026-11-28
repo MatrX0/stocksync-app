@@ -10,7 +10,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:emulator": "firebase emulators:exec --only firestore --project demo-stocksync-test \"vitest run\"",
-    "dev:emulator": "firebase emulators:start --only firestore,auth --project demo-stocksync-test"
+    "dev:emulator": "firebase emulators:start --only firestore,auth --project demo-stocksync-test",
+    "seed:demo": "tsx --env-file-if-exists=.env src/scripts/seed-demo.ts",
+    "lint": "eslint ."
   },
   "dependencies": {
     "@stocksync/shared": "workspace:*",

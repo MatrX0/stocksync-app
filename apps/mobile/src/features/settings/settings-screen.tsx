@@ -118,8 +118,8 @@ export function SettingsScreen() {
                 <Text variant="heading">Simulate offline mode</Text>
                 <Text variant="caption" tone="muted">
                   {simulatedOffline
-                    ? 'The app behaves as if offline, whatever the device connection.'
-                    : 'Test offline behavior without airplane mode.'}
+                    ? 'The app behaves as if offline, whatever the device connection. Stays on after a restart.'
+                    : 'Test airplane-mode flows on an emulator without turning off your computer’s Wi-Fi.'}
                 </Text>
               </View>
               <Switch
@@ -165,8 +165,22 @@ export function SettingsScreen() {
 
         <Section title="Local data">
           {canLoadSample ? (
-            <Button title="Load sample warehouse" variant="secondary" icon="package" onPress={loadSample} />
-          ) : null}
+            <Button
+              title="Load sample warehouse"
+              variant="secondary"
+              icon="package"
+              accessibilityHint="Adds 15 demo items with barcodes and a week of history to this device"
+              onPress={loadSample}
+            />
+          ) : (
+            <Card style={styles.hint}>
+              <Icon name="info" size={16} color="textMuted" />
+              <Text variant="caption" tone="muted" style={styles.flex}>
+                Synced accounts get the 15-item demo warehouse from the server: run{' '}
+                <Text variant="monoSmall">pnpm --filter api seed:demo</Text>, then Sync now.
+              </Text>
+            </Card>
+          )}
           <Button title="Erase this device’s data" variant="danger" icon="trash-2" onPress={confirmErase} />
         </Section>
 
@@ -208,6 +222,7 @@ const useStyles = createStyles((t) => ({
     backgroundColor: t.colors.primarySoft,
   },
   info: { gap: t.spacing.md },
+  hint: { flexDirection: 'row', alignItems: 'flex-start', gap: t.spacing.sm },
   infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: t.spacing.md },
   infoValue: { flexShrink: 1 },
 }));

@@ -1,4 +1,6 @@
 import {
+  stockStatus,
+  stockStatusWorsened,
   SyncOperationSchema,
   UuidSchema,
   type ItemSyncOperation,
@@ -11,6 +13,7 @@ import {
   type SyncPushResponse,
 } from '@stocksync/shared';
 import { z } from 'zod';
+import { noopNotifier, type LowStockAlert, type LowStockNotifier } from './low-stock-alerts';
 import type { ServerItem, SyncStore } from './sync-store';
 
 export interface SyncContext {
@@ -34,10 +37,18 @@ const toItem = ({ server_updated_at: _cursor, ...item }: ServerItem): Item => it
 const sameMovement = (a: StockMovement, p: MovementSyncOperation['payload']) =>
   a.item_id === p.item_id && a.delta === p.delta && a.reason === p.reason && a.created_at === p.created_at;
 
+interface Applied {
+  result: SyncOperationResult;
+  /** Set when a committed MOVEMENT made the item's stock status worse. */
+  alert?: LowStockAlert;
+}
+
 export class SyncService {
   constructor(
     private readonly store: SyncStore,
     private readonly clock: () => number = Date.now,
+    /** Low-stock push hook; called after the batch, outside every transaction. */
+    private readonly notifier: LowStockNotifier = noopNotifier,
   ) {}
 
   /**
@@ -58,6 +69,7 @@ export class SyncService {
     });
 
     const results: SyncOperationResult[] = [];
+    const alerts: LowStockAlert[] = [];
     for (const [index, raw] of operations.entries()) {
       const queueId = queueIds[index]!;
       const parsed = SyncOperationSchema.safeParse(raw);
@@ -66,12 +78,18 @@ export class SyncService {
         continue;
       }
       try {
-        results.push(await this.apply(parsed.data, ctx));
+        const applied = await this.applyOne(parsed.data, ctx);
+        results.push(applied.result);
+        if (applied.alert) alerts.push(applied.alert);
       } catch (error) {
         if (results.length === 0) throw error;
         break; // transient failure: stop here, keep FIFO order for the rest
       }
     }
+
+    // Side effects only after commit (transactions may be retried). Fire-and-forget:
+    // a push notification must never delay or fail the sync response.
+    if (alerts.length > 0) void this.notifier.notify(alerts);
 
     return {
       server_time: this.clock(),
@@ -83,8 +101,21 @@ export class SyncService {
     };
   }
 
-  apply(operation: SyncOperation, ctx: SyncContext): Promise<SyncOperationResult> {
-    return operation.entity_type === 'MOVEMENT' ? this.applyMovement(operation, ctx) : this.applyItem(operation);
+  async apply(operation: SyncOperation, ctx: SyncContext): Promise<SyncOperationResult> {
+    return (await this.applyOne(operation, ctx)).result;
+  }
+
+  private async applyOne(operation: SyncOperation, ctx: SyncContext): Promise<Applied> {
+    if (operation.entity_type === 'ITEM') return { result: await this.applyItem(operation) };
+    const { result, before, after } = await this.applyMovement(operation, ctx);
+    if (result.status !== 'APPLIED' || !before || !after || after.deleted_at !== null) return { result };
+    const previousStatus = stockStatus(before);
+    const status = stockStatus(after);
+    if (status === 'healthy' || !stockStatusWorsened(previousStatus, status)) return { result };
+    return {
+      result,
+      alert: { item: toItem(after), previousStatus, status, movementId: operation.payload.id, uid: ctx.uid, deviceId: ctx.deviceId },
+    };
   }
 
   /**
@@ -93,7 +124,10 @@ export class SyncService {
    *   otherwise create the movement and apply `current_stock += delta` atomically.
    * Concurrent deltas on the same item serialize through the transaction (−5 and −3 → −8).
    */
-  private applyMovement(op: MovementSyncOperation, ctx: SyncContext): Promise<SyncOperationResult> {
+  private applyMovement(
+    op: MovementSyncOperation,
+    ctx: SyncContext,
+  ): Promise<{ result: SyncOperationResult; before?: ServerItem; after?: ServerItem }> {
     const p = op.payload;
     return this.store.transaction(async (tx) => {
       const existing = await tx.getMovement(p.id);
@@ -102,26 +136,33 @@ export class SyncService {
       if (existing) {
         if (!sameMovement(existing, p)) {
           return {
-            queue_id: op.queue_id,
-            status: 'REJECTED',
-            error: `Movement id ${p.id} was already used for a different movement`,
+            result: {
+              queue_id: op.queue_id,
+              status: 'REJECTED',
+              error: `Movement id ${p.id} was already used for a different movement`,
+            },
           };
         }
-        return { queue_id: op.queue_id, status: 'ALREADY_APPLIED', ...(item ? { new_stock: item.current_stock } : {}) };
+        return {
+          result: { queue_id: op.queue_id, status: 'ALREADY_APPLIED', ...(item ? { new_stock: item.current_stock } : {}) },
+        };
       }
       if (!item) {
         return {
-          queue_id: op.queue_id,
-          status: 'REJECTED',
-          error: `Item ${p.item_id} does not exist on the server. Its ITEM change must sync first.`,
+          result: {
+            queue_id: op.queue_id,
+            status: 'REJECTED',
+            error: `Item ${p.item_id} does not exist on the server. Its ITEM change must sync first.`,
+          },
         };
       }
 
       const now = this.clock();
       const newStock = item.current_stock + p.delta; // negative stock is recorded, not blocked (ADR-002)
+      const after: ServerItem = { ...item, current_stock: newStock, server_updated_at: now };
       tx.createMovement({ ...p, user_id: ctx.uid, device_id: ctx.deviceId, synced_at: now });
-      tx.putItem({ ...item, current_stock: newStock, server_updated_at: now });
-      return { queue_id: op.queue_id, status: 'APPLIED', new_stock: newStock };
+      tx.putItem(after);
+      return { result: { queue_id: op.queue_id, status: 'APPLIED', new_stock: newStock }, before: item, after };
     });
   }
 
@@ -215,6 +256,15 @@ export class SyncService {
       cursor,
       has_more: itemsTruncated || movementsTruncated,
     };
+  }
+
+  /**
+   * Targeted reconcile pull (`item_ids`): the current server copy of exactly these items,
+   * soft-deleted included. No movements; the cursor does not move.
+   */
+  async pullItems(ids: readonly string[], since: number): Promise<SyncPullResponse> {
+    const items = await this.store.getItems(ids);
+    return { server_time: this.clock(), items: items.map(toItem), movements: [], cursor: since, has_more: false };
   }
 
   async audit(itemId: string, limit: number): Promise<{ item: Item; movements: StockMovement[]; truncated: boolean } | null> {

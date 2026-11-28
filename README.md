@@ -1,7 +1,7 @@
 # StockSync — Offline-First Field Inventory System
 
 ![React Native](https://img.shields.io/badge/React_Native-Expo-000020?logo=expo)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript)
+![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178C6?logo=typescript)
 ![Node.js](https://img.shields.io/badge/Node.js-Fastify-339933?logo=nodedotjs)
 ![Firebase](https://img.shields.io/badge/Firebase-Auth_%26_Firestore-FFCA28?logo=firebase)
 ![SQLite](https://img.shields.io/badge/SQLite-Drizzle_ORM-003B57?logo=sqlite)
@@ -17,6 +17,8 @@
 - **Conflict-Free Stock Accounting (Delta Ledger):** Stock quantities are never overwritten with absolute values. Devices emit immutable delta movements (e.g., `-5`, `+12`), which the Node.js server applies atomically inside Firestore Transactions.
 - **Idempotent Sync API:** Every operation carries a client-generated UUIDv4 idempotency key, guaranteeing that retried network requests never double-count inventory adjustments.
 - **Shared Contract Monorepo:** TypeScript DTOs and Zod validation schemas are shared between the React Native client and the Node.js API to eliminate contract drift.
+- **Sync Center with server reconciliation:** Failed outbox entries show the server's exact error and why they failed (rejected / retries exhausted / invalid on device). **Retry** or **Discard**; a discard re-reads that item's server copy through a targeted `/sync/pull?item_ids=…`, so the device converges on what the server holds, even if the discard happened offline.
+- **Low-stock intelligence:** `GET /api/v1/reports/low-stock` (items at or below their minimum, 7-day consumption velocity, days of cover) and an FCM push hook when a synced movement crosses the threshold. The app's **Low stock** tab works offline from SQLite and cross-checks itself against the server report when online.
 
 ---
 
@@ -53,7 +55,7 @@ stocksync-monorepo/
 
 ### Prerequisites
 - Node.js `>= 20.x`
-- pnpm `>= 9.x`
+- pnpm 12 (pinned via `packageManager` in the root `package.json`; `corepack enable pnpm` installs it)
 - Expo CLI & iOS Simulator / Android Emulator (or Expo Go)
 - A Firebase project with **Authentication (Email/Password)** and **Cloud Firestore** enabled
 
@@ -72,7 +74,12 @@ PORT=4000
 FIREBASE_PROJECT_ID=your-project-id
 FIREBASE_CLIENT_EMAIL=your-service-account-email
 FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+# Low-stock push alerts: fcm (default; no-op until device tokens are registered) | log | off
+LOW_STOCK_ALERTS=fcm
 ```
+Instead of `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY` you can save the downloaded key as `apps/api/service-account.json` (gitignored) and set `GOOGLE_APPLICATION_CREDENTIALS=./service-account.json`. It is loaded with `cert()`, so tokens and signed URLs are signed locally (no IAM Credentials API needed).
+
+Deploy the Firestore rules and the composite index once per project: `npx firebase-tools deploy --only firestore` (uses `.firebaserc`).
 
 Create `apps/mobile/.env`:
 ```env
@@ -100,7 +107,16 @@ pnpm --filter mobile start
 
 On a phone, `EXPO_PUBLIC_API_URL` must use your computer's LAN IP (e.g. `http://192.168.1.20:4000/api/v1`), not `localhost`.
 
-**No Firebase project yet?** Tap **Continue as Demo Staff** on the sign-in screen. On an empty device this loads a sample warehouse into the local SQLite database. Demo sessions never talk to the API: every scan and stock change is a real local write, and the outbox simply stays on the device.
+**No Firebase project yet?** Tap **Continue as Demo Staff** on the sign-in screen, then **Settings → Load sample warehouse** (15 items with EAN-13 barcodes and a week of history) into the local SQLite database. Demo sessions never talk to the API: every scan and stock change is a real local write, and the outbox simply stays on the device.
+
+**Signed in with a real account?** Seed the same 15-item warehouse on the server, then tap **Sync now** in the app:
+```bash
+pnpm --filter api seed:demo              # with FIRESTORE_EMULATOR_HOST set (emulators)
+pnpm --filter api seed:demo -- --yes     # against a real Firebase project (asks for --yes on purpose)
+```
+The seed goes through the real sync rules (stock is reached only via movements), skips SKUs that already exist, and refuses to run with `NODE_ENV=production`.
+
+**Testing offline on an emulator:** **Settings → Simulate offline mode** makes the app behave exactly as in Airplane Mode (the SyncEngine sees no connection) without turning off your computer's Wi-Fi. The switch survives app restarts; turning it off triggers an immediate sync, like a real reconnect.
 
 **Signed in with a real account**, the SyncEngine pushes the outbox and pulls server changes automatically: on launch, on reconnect, when the app returns to the foreground, a few seconds after each local change, and from **Sync queue → Sync now**. Transient failures retry after 2 → 4 → 8 → 16 s; after 5 failed attempts an entry is marked FAILED with its error.
 
@@ -114,9 +130,11 @@ FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:909
 FIREBASE_PROJECT_ID=demo-stocksync-test pnpm --filter api dev
 ```
 
-### 5. Tests
+### 5. Tests & Linting
 ```bash
+pnpm verify                           # typecheck + lint + test, every package (same as the three lines below)
 pnpm -r typecheck
+pnpm -r lint                          # ESLint (typescript-eslint, React hooks rules for the app)
 pnpm -r test                          # all unit/integration tests (API uses an in-memory Firestore stand-in)
 pnpm --filter api test:emulator       # the same API suite against the real Firestore emulator
 
@@ -136,10 +154,28 @@ Firestore Security Rules (`firestore.rules`) deny all client access: only the AP
 1. **Airplane Mode Workflow:** Disable connectivity on the simulator/device, create a new item, and perform 3 stock deductions. Confirm local stock updates immediately and `sync_queue` shows 4 pending items.
 2. **Concurrent Conflict Test:** Using two devices in offline mode, deduct `-3` on Device A and `-2` on Device B from an item with `50` units. Reconnect both devices and verify Firestore settles at `45` with two distinct audit entries.
 3. **Idempotency Verification:** Replay the exact same `/api/v1/sync/push` payload via cURL/Postman and confirm the API returns `200 OK` without modifying the stock count a second time.
+4. **Sync Center (failed changes):** A change the server rejects lands in **Sync → Failed** with the server's exact error. **Retry** resends it unchanged (with a fresh budget of automatic attempts); **Discard** drops it, reverses an unsynced stock movement locally, and re-syncs that item from the server (`/sync/pull?item_ids=…`). An item the server never accepted is removed from the device once nothing else is queued for it. Covered end-to-end by `src/sync/e2e.test.ts`.
+5. **Low-stock alert:** Push a sale that takes an item to or below `min_stock_threshold`. `GET /api/v1/reports/low-stock` lists it with its 7-day velocity; with `LOW_STOCK_ALERTS=log` the API logs `Low stock: <item>`; with `fcm` it is sent to every token registered via `POST /api/v1/push-tokens` (a no-op while none are registered).
+
+## API Endpoints
+
+All under `/api/v1`, all require `Authorization: Bearer <Firebase ID token>`.
+
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| `POST` | `/sync/push` | Batch outbox operations: Zod validation, idempotency, one Firestore transaction each |
+| `GET` | `/sync/pull?since=&limit=` | Items + movements changed since the cursor (soft deletes included) |
+| `GET` | `/sync/pull?item_ids=a,b` | Targeted reconcile pull: server copy of exactly these items; cursor unchanged |
+| `GET` | `/reports/low-stock` | Items at or below their minimum, 7-day consumption velocity, days of cover |
+| `POST` | `/push-tokens` | Register an FCM device token for low-stock alerts |
+| `GET` | `/audit/:itemId` | Full movement history of one item |
+| `POST` | `/items/upload-url` | Signed URL for an item image upload |
+| `GET` | `/me` | Verified uid and role |
 
 ---
 
 ## Future Improvements
+- [ ] Register the device's FCM token from the app (`expo-notifications` + native FCM credentials) via the existing `POST /api/v1/push-tokens`.
 - [ ] Background fetch sync when the app is terminated (`expo-background-fetch`).
 - [ ] Role-Based Access Control (Admin vs. Warehouse Staff) using Firebase Custom Claims.
 - [ ] CSV/PDF audit trail export for monthly warehouse reconciliation.

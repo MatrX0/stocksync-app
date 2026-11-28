@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createItemRepository } from '@/db/repositories/items';
 import { createMovementRepository } from '@/db/repositories/movements';
-import { applyPullPage } from '@/db/repositories/pull';
+import { applyPullPage, applyReconcilePage } from '@/db/repositories/pull';
 import { createSyncOutbox, MAX_SYNC_RETRIES } from '@/db/repositories/sync-outbox';
 import { createSyncQueueRepository } from '@/db/repositories/sync-queue';
 import { items, stockMovements, syncQueue } from '@/db/schema';
@@ -56,6 +56,9 @@ function fakeApi(overrides: Partial<SyncApi> = {}) {
         })),
     ),
     pull: vi.fn(overrides.pull ?? (async (since: number) => emptyPull(since))),
+    pullItems: vi.fn(
+      overrides.pullItems ?? (async (): Promise<SyncPullResponse> => ({ ...emptyPull(0), cursor: 0 })),
+    ),
   };
   return api;
 }
@@ -70,6 +73,7 @@ function setup(api: SyncApi | null, options: { online?: () => boolean } = {}) {
   const engine = new SyncEngine({
     outbox,
     applyPull: (page) => applyPullPage(db, page),
+    applyReconcile: (ids, page) => applyReconcilePage(db, ids, page, clock),
     getApi: () => api,
     deviceId: () => actor.deviceId,
     isOnline: options.online ?? (() => true),
@@ -388,5 +392,121 @@ describe('SyncEngine pull', () => {
     calls.length = 0;
     await s.engine.requestSync('manual');
     expect(calls[0]).toBe(0); // 300 − 10 s overlap, floored at 0
+  });
+});
+
+describe('SyncEngine reconcile after discard (Sync Center)', () => {
+  /** Push fake that REJECTS every operation, like a server refusing a change. */
+  const rejectingPush = async (req: SyncPushRequest): Promise<SyncPushResponse> => ({
+    server_time: SERVER_TIME,
+    results: req.operations.map((op) => ({ queue_id: op.queue_id, status: 'REJECTED' as const, error: 'Forbidden by policy' })),
+    synced_ids: [],
+    failed_items: req.operations.map((op) => ({ queue_id: op.queue_id, reason: 'Forbidden by policy' })),
+  });
+
+  const page = (items: Item[]): SyncPullResponse => ({ server_time: SERVER_TIME, items, movements: [], cursor: 0, has_more: false });
+
+  it('a discarded, rejected edit is replaced by the server copy via a targeted pull; the cursor does not move', async () => {
+    const serverCopy: Item[] = [];
+    const api = fakeApi({ pullItems: async () => page(serverCopy) });
+    const s = setup(api);
+    const item = newItem(s);
+    await s.engine.requestSync('manual'); // CREATE applied by the default fake
+    const cursorBefore = s.outbox.pullCursor();
+    serverCopy.push({ ...item, name: 'Server name', current_stock: 40, version: 1 });
+
+    api.push.mockImplementation(rejectingPush);
+    s.itemRepo.update(item.id, { ...item, name: 'Rejected local rename' });
+    await s.engine.requestSync('manual');
+    const [failed] = s.queue.list('FAILED');
+    expect(failed?.last_error).toBe('Forbidden by policy');
+
+    expect(s.queue.discard(failed!.id, { reconcile: true })).toMatchObject({ discarded: true, reconcileItemId: item.id });
+    expect(s.outbox.reconcileItemIds()).toEqual([item.id]);
+
+    const report = await s.engine.requestSync('manual');
+    expect(api.pullItems).toHaveBeenCalledWith([item.id]);
+    expect(report.reconciled).toBe(1);
+    expect(s.itemRepo.getById(item.id)).toMatchObject({ name: 'Server name', current_stock: 40 });
+    expect(s.outbox.reconcileItemIds()).toEqual([]);
+    expect(s.outbox.pullCursor()).toBe(cursorBefore);
+  });
+
+  it('a discarded movement re-reads server stock, keeping this device’s other pending deltas', async () => {
+    const serverCopy: Item[] = [];
+    const api = fakeApi({ pullItems: async () => page(serverCopy) });
+    const s = setup(api);
+    const item = newItem(s);
+    record(s, item.id, 30);
+    await s.engine.requestSync('manual');
+    serverCopy.push({ ...item, current_stock: 25 }); // another device sold 5 meanwhile
+
+    const bad = record(s, item.id, -8);
+    s.queue.discard(s.queue.list().find((e) => e.payload.includes(bad.movement.id))!.id, { reconcile: true });
+    record(s, item.id, -2); // still pending, not yet sent
+
+    s.engine.stop();
+    const offline = setup(api, { online: () => false });
+    await offline.engine.requestSync('manual');
+    expect(api.pullItems).not.toHaveBeenCalled(); // offline: the intent waits in SQLite
+    expect(s.outbox.reconcileItemIds()).toEqual([item.id]);
+
+    // Reconcile runs after the push, so the −2 is acknowledged first: 25 − 2 on the server.
+    serverCopy[0] = { ...item, current_stock: 23 };
+    await s.engine.requestSync('manual');
+    expect(s.stockOf(item.id)).toBe(23);
+  });
+
+  it('a discarded CREATE the server never accepted removes the local-only item (soft delete, no outbox)', async () => {
+    const api = fakeApi({ push: rejectingPush, pullItems: async () => page([]) });
+    const s = setup(api);
+    const item = newItem(s, 'LOCAL-ONLY');
+    record(s, item.id, 5);
+    await s.engine.requestSync('manual');
+    const [create, movement] = s.queue.list('FAILED');
+
+    s.queue.discard(create!.id, { reconcile: true });
+    await s.engine.requestSync('manual');
+    expect(s.itemRepo.getById(item.id)).toBeDefined(); // its movement is still queued: kept
+
+    s.queue.discard(movement!.id, { reconcile: true });
+    const report = await s.engine.requestSync('manual');
+    expect(report.reconciled).toBe(1);
+    expect(s.itemRepo.getById(item.id)).toBeUndefined();
+    expect(db.select().from(items).where(eq(items.id, item.id)).get()?.deleted_at).toBeGreaterThanOrEqual(clock);
+    expect(s.queue.list()).toEqual([]);
+  });
+
+  it('keeps reconcile ids when the targeted pull fails, and never queues them without the option (demo)', async () => {
+    const api = fakeApi({
+      push: rejectingPush,
+      pullItems: async () => {
+        throw new SyncApiError('network', 'Server unreachable');
+      },
+    });
+    const s = setup(api);
+    const item = newItem(s);
+    await s.engine.requestSync('manual');
+    s.queue.discard(s.queue.list('FAILED')[0]!.id, { reconcile: true });
+    expect((await s.engine.requestSync('manual')).outcome).toBe('retry-scheduled');
+    expect(s.outbox.reconcileItemIds()).toEqual([item.id]);
+
+    const other = newItem(s, 'DEMO-1');
+    expect(s.queue.discard(s.queue.list('PENDING').at(-1)!.id)).toMatchObject({ reconcileItemId: null });
+    expect(s.outbox.reconcileItemIds()).not.toContain(other.id);
+  });
+
+  it('a corrupt outbox entry can still be discarded; a manual retry restarts the attempt budget', async () => {
+    const s = setup(fakeApi());
+    const item = newItem(s);
+    const [entry] = s.queue.list();
+    db.update(syncQueue).set({ payload: '{broken', status: 'FAILED', retry_count: MAX_SYNC_RETRIES }).where(eq(syncQueue.id, entry!.id)).run();
+    expect(s.queue.retry(entry!.id)).toBe(true);
+    expect(s.queue.list()[0]).toMatchObject({ status: 'PENDING', retry_count: 0 });
+
+    db.update(syncQueue).set({ status: 'FAILED' }).where(eq(syncQueue.id, entry!.id)).run();
+    expect(s.queue.discardAllFailed({ reconcile: true })).toBe(1);
+    expect(s.queue.list()).toEqual([]);
+    expect(s.itemRepo.getById(item.id)).toBeDefined();
   });
 });

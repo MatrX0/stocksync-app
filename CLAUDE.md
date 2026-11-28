@@ -92,7 +92,9 @@ You **MUST** strictly enforce these rules across all phases:
 - `POST /api/v1/sync/push` — Batch process `sync_queue` operations with Zod validation, idempotency checks, and Firestore Transactions.
 - `GET /api/v1/sync/pull?since={epochMs}` — Return items and movements modified after `since` (including soft-deleted records).
 - `POST /api/v1/items/upload-url` — Generate Firebase Storage Signed URL for item images.
-- `GET /api/v1/reports/low-stock` — Items below `min_stock_threshold`.
+- `GET /api/v1/sync/pull?item_ids=a,b` — Targeted reconcile pull (after a Sync Center discard); never advances the cursor.
+- `GET /api/v1/reports/low-stock` — Items at or below `min_stock_threshold` (shared `stockStatus` rule), with 7-day velocity.
+- `POST /api/v1/push-tokens` — Register an FCM token for low-stock alerts (`LOW_STOCK_ALERTS=fcm|log|off`).
 - `GET /api/v1/audit/:itemId` — Full movement history for a specific item.
 
 ### Retry & Backoff Policy
@@ -119,9 +121,13 @@ pnpm -r typecheck                  # Or: pnpm --filter <pkg> exec tsc --noEmit
 # Build shared package (if compiled output is used)
 pnpm --filter @stocksync/shared build
 
-# Tests & Linting
+# Tests & Linting (ESLint flat config: eslint.config.mjs at the root)
 pnpm -r test
 pnpm -r lint
+pnpm verify                        # typecheck + lint + test, all packages
+
+# Demo data on the server (emulator; add `-- --yes` for a real project)
+pnpm --filter api seed:demo
 ```
 
 ---

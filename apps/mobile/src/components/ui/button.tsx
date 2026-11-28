@@ -17,6 +17,8 @@ interface ButtonProps {
   disabled?: boolean;
   /** Fires a selection haptic on press (default true). */
   haptic?: boolean;
+  /** Spoken label when the visible title is abbreviated (defaults to the title). */
+  accessibilityLabel?: string;
   accessibilityHint?: string;
   fullWidth?: boolean;
 }
@@ -39,6 +41,7 @@ export function Button({
   loading = false,
   disabled = false,
   haptic = true,
+  accessibilityLabel,
   accessibilityHint,
   fullWidth = false,
 }: ButtonProps) {
@@ -49,7 +52,7 @@ export function Button({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={title}
+      accessibilityLabel={accessibilityLabel ?? title}
       accessibilityHint={accessibilityHint}
       accessibilityState={{ disabled: inactive, busy: loading }}
       disabled={inactive}

@@ -11,7 +11,7 @@ import { SyncPushResponseSchema } from '@stocksync/shared';
 import { describe, expect, it } from 'vitest';
 import { createItemRepository } from '@/db/repositories/items';
 import { createMovementRepository } from '@/db/repositories/movements';
-import { applyPullPage } from '@/db/repositories/pull';
+import { applyPullPage, applyReconcilePage } from '@/db/repositories/pull';
 import { createSyncOutbox } from '@/db/repositories/sync-outbox';
 import { createSyncQueueRepository } from '@/db/repositories/sync-queue';
 import { createTestDatabase } from '@/db/testing/create-test-database';
@@ -41,6 +41,7 @@ async function device(name: string, token: string) {
   const engine = new SyncEngine({
     outbox: createSyncOutbox(db),
     applyPull: (page) => applyPullPage(db, page),
+    applyReconcile: (ids, page) => applyReconcilePage(db, ids, page, Date.now()),
     getApi: () => createHttpSyncApi({ baseUrl: API_URL!, getToken: async () => token }),
     deviceId: () => name,
     isOnline: () => online,
@@ -53,6 +54,7 @@ async function device(name: string, token: string) {
     movements: createMovementRepository(deps),
     queue: createSyncQueueRepository(db),
     engine,
+    api: createHttpSyncApi({ baseUrl: API_URL!, getToken: async () => token }),
     setOnline: (value: boolean) => (online = value),
   };
 }
@@ -125,5 +127,42 @@ describe.skipIf(!API_URL || !AUTH_HOST)('end-to-end sync (API + Firestore + Auth
 
     await a.engine.requestSync('manual');
     expect(a.items.getById(item.id)?.current_stock).toBe(30);
+  }, 60_000);
+
+  it('Sync Center: a rejected change is discarded and the device reconciles with the real server', async () => {
+    const run = crypto.randomUUID().slice(0, 8);
+    const a = await device(`device-c-${run}`, await emulatorIdToken(`staff-c-${run}@example.com`));
+    const act = { userId: 'c', deviceId: 'device-c' };
+
+    // A synced item, then a local-only one whose CREATE is dropped before it is ever sent.
+    const synced = a.items.create({ sku: `REC-${run}`, name: 'Reconciled', category: 'Test', min_stock_threshold: 10 });
+    a.movements.record({ itemId: synced.id, delta: 12, reason: 'RESTOCK', ...act });
+    await a.engine.requestSync('manual');
+
+    const orphan = a.items.create({ sku: `ORP-${run}`, name: 'Orphan', category: 'Test', min_stock_threshold: 1 });
+    a.movements.record({ itemId: orphan.id, delta: 5, reason: 'RESTOCK', ...act });
+    a.queue.discard(a.queue.list().find((e) => e.entity_type === 'ITEM')!.id, { reconcile: true });
+
+    // The server rejects the movement (unknown item) → FAILED with its exact error.
+    const first = await a.engine.requestSync('manual');
+    expect(first.rejected).toBe(1);
+    const [failed] = a.queue.list('FAILED');
+    expect(failed?.last_error).toMatch(/does not exist on the server/);
+    expect(a.items.getById(orphan.id)).toBeDefined(); // still referenced by a queued movement
+
+    // Discard it → targeted pull → the server has never heard of the item: removed locally.
+    a.queue.discard(failed!.id, { reconcile: true });
+    const second = await a.engine.requestSync('manual');
+    expect(second).toMatchObject({ outcome: 'synced', reconciled: 1 });
+    expect(a.items.getById(orphan.id)).toBeUndefined();
+    expect(a.queue.list()).toHaveLength(0);
+
+    // Crossing the threshold on the server shows up in the low-stock report.
+    a.movements.record({ itemId: synced.id, delta: -4, reason: 'SALE', ...act });
+    await a.engine.requestSync('manual');
+    const report = await a.api.lowStockReport();
+    const entry = report.items.find((e) => e.item.id === synced.id);
+    expect(entry).toMatchObject({ status: 'low', units_out: 4 });
+    expect(entry?.item.current_stock).toBe(8);
   }, 60_000);
 });

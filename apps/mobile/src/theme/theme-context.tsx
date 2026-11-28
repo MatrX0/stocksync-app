@@ -77,3 +77,11 @@ export function useTheme(): Theme {
 export function useThemeController(): ThemeContextValue {
   return useThemeContext();
 }
+
+/**
+ * Theme without the provider requirement, for error fallbacks: a crash in the root layout
+ * unmounts <ThemeProvider>, and the fallback must still render (dark default).
+ */
+export function useThemeOrDefault(): Theme {
+  return use(ThemeContext)?.theme ?? themes[DEFAULT_SCHEME];
+}
