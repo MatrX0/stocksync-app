@@ -181,4 +181,5 @@ All under `/api/v1`, all require `Authorization: Bearer <Firebase ID token>`.
 - [ ] CSV/PDF audit trail export for monthly warehouse reconciliation.
 
 ## License
-MIT
+Source-available, **non-commercial** license. All rights reserved by the author.
+You may view, fork and run the code for personal, educational or evaluation purposes, but commercial use, redistribution and publishing derivative apps are not allowed without written permission. See [LICENSE](LICENSE) for the full terms.
