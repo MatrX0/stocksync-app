@@ -6,7 +6,8 @@
     "version": "0.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#0E1116",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.stocksync.mobile"
@@ -24,6 +25,26 @@
     "web": {
       "favicon": "./assets/favicon.png"
     },
-    "plugins": ["expo-router", "expo-sqlite"]
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 120,
+          "resizeMode": "contain",
+          "backgroundColor": "#0E1116"
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "StockSync uses the camera to scan product barcodes.",
+          "recordAudioAndroid": false
+        }
+      ]
+    ]
   }
 }

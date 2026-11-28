@@ -33,14 +33,6 @@ flowchart LR
 
 For detailed rationale behind major engineering trade-offs (e.g., why SQLite + Outbox instead of Firestore's built-in cache), see the [Architecture Decision Records (`docs/ADR.md`)](./docs/ADR.md).
 
----
-
-## Demo
-
-> **[Placeholder: Insert 60-second demo GIF/Video here]**
-> *Recommended demo flow: Enable Airplane Mode -> Scan barcode -> Deduct 5 units -> Show pending sync badge -> Disable Airplane Mode -> Watch automatic background sync and Firestore update.*
-
----
 
 ## Monorepo Structure
 
@@ -105,6 +97,10 @@ pnpm --filter api dev
 # Start React Native (Expo) client
 pnpm --filter mobile start
 ```
+
+**No Firebase project yet?** Tap **Continue as Demo Staff** on the sign-in screen. The app opens with 15 sample warehouse items, a 7-day movement history and a pre-filled sync queue (including two failed entries), all stored locally. Use **Settings → Simulate offline mode** to watch changes queue up and sync when you switch it back.
+
+> UI phase: screens read data only through `apps/mobile/src/hooks/`, which are currently backed by an in-memory mock (`src/mocks/`). The Phase 1 SQLite layer (`src/db/`) stays migrated and tested, and replaces the mock behind the same hooks.
 
 ---
 

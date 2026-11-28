@@ -1,124 +1,165 @@
 import { useRef, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  type TextInputInstance,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Button } from '@/components/button';
-import { TextField } from '@/components/text-field';
-import { colors, font, radius, spacing } from '@/theme';
-import { describeAuthError, signIn } from './auth-service';
+import { KeyboardAvoidingView, Platform, ScrollView, View, type TextInputInstance } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Button, Card, Input, Text } from '@/components/ui';
+import { haptics } from '@/lib/haptics';
+import { createStyles } from '@/theme';
+import { continueAsDemo, describeAuthError, signIn } from './auth-service';
+import { isEmailSignInAvailable } from './auth-store';
+
+/** Ledger glyph: three bars of different lengths, the shape of a stock movement list. */
+function BrandMark() {
+  const styles = useStyles();
+  return (
+    <View style={styles.mark} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <View style={[styles.markBar, styles.markBarLong]} />
+      <View style={[styles.markBar, styles.markBarShort]} />
+      <View style={[styles.markBar, styles.markBarMid]} />
+    </View>
+  );
+}
 
 export function SignInScreen() {
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [busy, setBusy] = useState<'email' | 'demo' | null>(null);
   const passwordRef = useRef<TextInputInstance>(null);
 
-  const canSubmit = email.trim().length > 0 && password.length > 0;
+  const canSubmit = isEmailSignInAvailable && email.trim().length > 0 && password.length > 0;
 
-  async function handleSubmit() {
-    if (!canSubmit || submitting) return;
-    setSubmitting(true);
+  async function handleSignIn() {
+    if (!canSubmit || busy) return;
+    setBusy('email');
     setError(null);
     try {
       // On success the auth listener flips the session and the router guard redirects.
       await signIn(email, password);
     } catch (err) {
+      haptics.error();
       setError(describeAuthError(err));
-      setSubmitting(false);
+      setBusy(null);
     }
   }
 
+  async function handleDemo() {
+    if (busy) return;
+    setBusy('demo');
+    haptics.success();
+    await continueAsDemo();
+  }
+
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingTop: insets.top + 48, paddingBottom: insets.bottom + 24 }]}
+        keyboardShouldPersistTaps="handled"
       >
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <View style={styles.header}>
-            <Text style={styles.brand}>StockSync</Text>
-            <Text style={styles.subtitle}>Sign in to manage your inventory.</Text>
-          </View>
-
-          <View style={styles.card}>
-            <TextField
-              label="Email"
-              value={email}
-              onChangeText={setEmail}
-              placeholder="you@company.com"
-              autoCapitalize="none"
-              autoComplete="email"
-              keyboardType="email-address"
-              textContentType="emailAddress"
-              returnKeyType="next"
-              onSubmitEditing={() => passwordRef.current?.focus()}
-              editable={!submitting}
-            />
-            <TextField
-              ref={passwordRef}
-              label="Password"
-              value={password}
-              onChangeText={setPassword}
-              placeholder="••••••••"
-              secureTextEntry
-              autoComplete="password"
-              textContentType="password"
-              returnKeyType="go"
-              onSubmitEditing={handleSubmit}
-              editable={!submitting}
-            />
-            {error ? (
-              <Text accessibilityRole="alert" style={styles.error}>
-                {error}
-              </Text>
-            ) : null}
-            <Button
-              title="Sign in"
-              onPress={handleSubmit}
-              loading={submitting}
-              disabled={!canSubmit}
-            />
-          </View>
-
-          <Text style={styles.footnote}>
-            You need a connection the first time you sign in. After that, StockSync keeps you
-            signed in and works fully offline.
+        <View style={styles.brand}>
+          <BrandMark />
+          <Text variant="title">StockSync</Text>
+          <Text variant="body" tone="muted">
+            Count, scan and adjust stock, with or without a connection.
           </Text>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+        </View>
+
+        <Card style={styles.card}>
+          <Input
+            label="Work email"
+            value={email}
+            onChangeText={setEmail}
+            placeholder="you@company.com"
+            autoCapitalize="none"
+            autoComplete="email"
+            keyboardType="email-address"
+            textContentType="emailAddress"
+            returnKeyType="next"
+            onSubmitEditing={() => passwordRef.current?.focus()}
+            editable={isEmailSignInAvailable && busy === null}
+          />
+          <Input
+            ref={passwordRef}
+            label="Password"
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry
+            autoComplete="password"
+            textContentType="password"
+            returnKeyType="go"
+            onSubmitEditing={() => void handleSignIn()}
+            editable={isEmailSignInAvailable && busy === null}
+          />
+          {error ? (
+            <Text variant="caption" tone="failed" accessibilityRole="alert">
+              {error}
+            </Text>
+          ) : null}
+          {isEmailSignInAvailable ? null : (
+            <Text variant="caption" tone="pending">
+              Email sign-in is not set up on this build. Add the Firebase keys from apps/mobile/.env.example to
+              .env, or continue as demo staff.
+            </Text>
+          )}
+          <Button
+            title="Sign in"
+            size="lg"
+            loading={busy === 'email'}
+            disabled={!canSubmit || busy === 'demo'}
+            onPress={() => void handleSignIn()}
+          />
+        </Card>
+
+        <View style={styles.divider}>
+          <View style={styles.rule} />
+          <Text variant="caption" tone="muted">
+            or
+          </Text>
+          <View style={styles.rule} />
+        </View>
+
+        <View style={styles.demo}>
+          <Button
+            title="Continue as Demo Staff"
+            variant="secondary"
+            size="lg"
+            icon="user"
+            haptic={false}
+            loading={busy === 'demo'}
+            disabled={busy === 'email'}
+            onPress={() => void handleDemo()}
+            accessibilityHint="Opens the app with sample warehouse data. Nothing is sent to a server."
+          />
+          <Text variant="caption" tone="muted" align="center">
+            Sample warehouse data, stored only on this device.
+          </Text>
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
-  flex: { flex: 1 },
-  content: { flexGrow: 1, justifyContent: 'center', padding: spacing.xl, gap: spacing.xl },
-  header: { gap: spacing.xs },
-  brand: { ...font.title, color: colors.text },
-  subtitle: { ...font.body, color: colors.textMuted },
-  card: {
-    gap: spacing.lg,
-    padding: spacing.lg,
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+const useStyles = createStyles((t) => ({
+  root: { flex: 1, backgroundColor: t.colors.bg },
+  content: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: t.spacing.xl, gap: t.spacing.xl },
+  brand: { gap: t.spacing.sm },
+  mark: {
+    width: 44,
+    height: 44,
+    marginBottom: t.spacing.sm,
+    padding: 9,
+    gap: 4,
+    justifyContent: 'center',
+    borderRadius: t.radius.control,
+    backgroundColor: t.colors.primary,
   },
-  error: {
-    ...font.caption,
-    color: colors.danger,
-    backgroundColor: colors.dangerSurface,
-    padding: spacing.md,
-    borderRadius: radius.sm,
-  },
-  footnote: { ...font.caption, color: colors.textMuted, textAlign: 'center' },
-});
+  markBar: { height: 4, borderRadius: 2, backgroundColor: t.colors.onPrimary },
+  markBarLong: { width: '100%' },
+  markBarShort: { width: '45%' },
+  markBarMid: { width: '72%' },
+  card: { gap: t.spacing.lg },
+  divider: { flexDirection: 'row', alignItems: 'center', gap: t.spacing.md },
+  rule: { flex: 1, height: 1, backgroundColor: t.colors.border },
+  demo: { gap: t.spacing.sm },
+}));

@@ -11,3 +11,7 @@ allowBuilds:
   protobufjs: false
 
 nodeLinker: hoisted
+
+permissions:
+  expo-sqlite:
+    skills: false

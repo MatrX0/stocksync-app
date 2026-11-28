@@ -1,14 +1,17 @@
 import { router } from 'expo-router';
-import { itemRepository } from '@/db';
+import { showToast } from '@/components/ui';
+import { inventoryActions } from '@/hooks';
 import { ItemForm } from './item-form';
 
-export function NewItemScreen() {
+export function NewItemScreen({ barcode }: { barcode?: string }) {
   return (
     <ItemForm
+      initialBarcode={barcode}
       submitLabel="Add item"
       onSubmit={(draft) => {
-        itemRepository.create(draft);
+        const item = inventoryActions.createItem(draft);
         router.back();
+        showToast(`${item.name} added`);
       }}
     />
   );
