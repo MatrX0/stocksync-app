@@ -1,21 +1,97 @@
-MIT License
+StockSync Non-Commercial Source-Available License
+Version 1.0
 
-Copyright (c) 2026 Umut
+Copyright (c) 2026 Umut. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This repository is publicly visible, but it is NOT open-source software.
+The source code, documentation, designs, assets and all other files in this
+repository (the "Software") are the exclusive property of the copyright holder
+(the "Licensor"). Except for the limited permissions expressly granted below,
+all rights are reserved.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. PERMITTED USE
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+   Subject to the conditions of this License, you may, free of charge:
+
+   a) view and read the source code of the Software;
+   b) fork the repository on GitHub, as permitted by the GitHub Terms of
+      Service;
+   c) download, build and run the Software on your own devices solely for
+      personal, educational, research or evaluation purposes;
+   d) modify the Software for your own private, non-commercial use, provided
+      that you do not distribute the modified version.
+
+2. PROHIBITED USE
+
+   Without the prior written permission of the Licensor, you may NOT:
+
+   a) use the Software, or any part of it, for any Commercial Purpose;
+   b) sell, rent, lease, sublicense or otherwise transfer the Software or any
+      rights in it;
+   c) redistribute, publish or make available the Software or any modified
+      version or derivative work of it, in source or binary form, other than
+      through a GitHub fork as described in Section 1(b);
+   d) publish the Software, or any application based on it, on any app store,
+      marketplace or download platform;
+   e) offer the Software, or any derivative work, as a hosted service,
+      software-as-a-service or managed service to third parties;
+   f) use the Software or any substantial portion of it in another product,
+      whether free or paid;
+   g) remove, alter or obscure any copyright, license or attribution notice;
+   h) use the name "StockSync", the Licensor's name, logos or other branding
+      to endorse or promote any product or service.
+
+3. COMMERCIAL PURPOSE
+
+   "Commercial Purpose" means any use intended for or directed toward
+   commercial advantage or monetary compensation, including but not limited
+   to: use by or on behalf of a for-profit business in its operations
+   (including internal inventory or warehouse management), use in a paid
+   product or service, use to provide paid consulting or support, and use
+   that generates advertising or subscription revenue.
+
+   If you would like to use the Software for a Commercial Purpose, you must
+   obtain a separate written commercial license from the Licensor. Contact
+   the Licensor through the GitHub profile of the repository owner.
+
+4. CONTRIBUTIONS
+
+   If you submit any contribution (such as a pull request, patch, issue
+   content or suggestion) to this repository, you grant the Licensor a
+   perpetual, worldwide, irrevocable, royalty-free, non-exclusive license to
+   use, modify, sublicense and distribute that contribution for any purpose,
+   including commercial purposes. You confirm that you have the right to
+   grant this license.
+
+5. OWNERSHIP
+
+   This License does not transfer any ownership, copyright, trademark or
+   other intellectual property rights to you. All rights not expressly
+   granted in this License are reserved by the Licensor.
+
+6. TERMINATION
+
+   This License terminates automatically if you breach any of its terms.
+   Upon termination you must immediately stop using the Software and delete
+   all copies of it in your possession, except for a GitHub fork that you are
+   unable to delete under the GitHub Terms of Service, which you may no
+   longer use.
+
+7. DISCLAIMER OF WARRANTY
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+8. LIMITATION OF LIABILITY
+
+   IN NO EVENT SHALL THE LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.
+
+9. CHANGES TO THIS LICENSE
+
+   The Licensor may publish new versions of this License for future releases
+   of the Software. The version included with a given copy of the Software
+   governs that copy.
